@@ -1,5 +1,7 @@
 # Architecture decisions
 
+- Deletion paths share requiresMasterPasswordForDeletion using item.printed (including accepted queued items); MasterPasswordConfirmModal returns explicit authorizedByPassword for audit so bypasses never imply password validation.
+
 - Admin password mismatches return HTTP 200 with success=false; reserve HTTP errors for request/session/service failures so master-password distinctness checks do not report runtime failures or authorize invalid credentials.
 
 - Resolve recipe ingredient aliases in getPreselectedFlavorsForProduct for both explicit defaults and description matching, preserving catalog names and recipe pricing without mutating catalog classifications.

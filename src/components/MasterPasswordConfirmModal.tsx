@@ -18,6 +18,7 @@ import {
 } from '@/lib/master-password';
 import { withTimeout } from '@/lib/with-timeout';
 import { useAuth } from '@/contexts/AuthContext';
+import { UNSENT_DELETION_REASON } from '@/lib/order-permissions';
 
 /** Tempo máximo para descobrir se a Senha Mestra está configurada antes de mostrar o modal. */
 const MASTER_PASSWORD_CHECK_MS = 8000;
@@ -33,7 +34,8 @@ export interface MasterPasswordConfirmModalProps {
   auditContext?: Record<string, unknown>;
   confirmButtonLabel?: string;
   requireReason?: boolean;
-  onAuthorized: (payload: { reason: string }) => void | Promise<void>;
+  authorizationRequired?: boolean;
+  onAuthorized: (payload: { reason: string; authorizedByPassword: boolean }) => void | Promise<void>;
 }
 
 export function MasterPasswordConfirmModal({
@@ -47,6 +49,7 @@ export function MasterPasswordConfirmModal({
   auditContext,
   confirmButtonLabel = 'Autorizar e Excluir',
   requireReason = false,
+  authorizationRequired = true,
   onAuthorized,
 }: MasterPasswordConfirmModalProps) {
   const { user } = useAuth();
@@ -78,6 +81,11 @@ export function MasterPasswordConfirmModal({
     setChecking(false);
     setConfigured(null);
 
+    if (!authorizationRequired) {
+      setConfigured(false);
+      return;
+    }
+
     if (!user?.tenantId) {
       setConfigured(true);
       return;
@@ -96,7 +104,7 @@ export function MasterPasswordConfirmModal({
     return () => {
       cancelled = true;
     };
-  }, [open, user?.tenantId]);
+  }, [open, user?.tenantId, authorizationRequired]);
 
   // Senha Mestra ainda não configurada: não mostra modal, a exclusão segue direto.
   useEffect(() => {
@@ -104,12 +112,15 @@ export function MasterPasswordConfirmModal({
     autoAuthorizedRef.current = true;
     void (async () => {
       try {
-        await onAuthorizedRef.current({ reason: MASTER_PASSWORD_NOT_CONFIGURED_REASON });
+        await onAuthorizedRef.current({
+          reason: authorizationRequired ? MASTER_PASSWORD_NOT_CONFIGURED_REASON : UNSENT_DELETION_REASON,
+          authorizedByPassword: false,
+        });
       } finally {
         onCloseRef.current();
       }
     })();
-  }, [open, configured]);
+  }, [open, configured, authorizationRequired]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,7 +157,7 @@ export function MasterPasswordConfirmModal({
         return;
       }
 
-      await onAuthorized({ reason: reason.trim() });
+      await onAuthorized({ reason: reason.trim(), authorizedByPassword: true });
       setChecking(false);
       setPassword('');
       setReason('');

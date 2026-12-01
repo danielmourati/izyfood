@@ -26,11 +26,10 @@ import { supabase } from '@/integrations/supabase/client';
 import { useAttendantPermissions, PERMISSION_KEYS } from '@/hooks/use-attendant-permissions';
 import BluetoothPrinterSection from '@/components/BluetoothPrinterSection';
 import { OrderItemDetails } from '@/components/OrderItemDetails';
-import { needsAuthToRemoveItem, showsRemoveItemControl, verifyTenantAdminPassword } from '@/lib/order-permissions';
+import { needsAuthToRemoveItem, showsRemoveItemControl, verifyTenantAdminPassword, requiresMasterPasswordForDeletion, UNSENT_DELETION_REASON } from '@/lib/order-permissions';
 import { logAudit } from '@/lib/audit';
 import { allowOrderDelete, allowItemRemoval } from '@/lib/order-merge';
 import { MasterPasswordConfirmModal } from '@/components/MasterPasswordConfirmModal';
-import { MASTER_PASSWORD_NOT_CONFIGURED_REASON } from '@/lib/master-password';
 import { TransferItemsModal } from '@/components/TransferItemsModal';
 import { isTableOccupiedError, tableMoveErrorMessage } from '@/lib/transfer-items';
 import { getFlavorLimitState } from '@/lib/flavor-limits';
@@ -794,7 +793,7 @@ export function ConsumerOrderModal({
 
   const [pendingRemoveId, setPendingRemoveId] = useState<string | null>(null);
 
-  const doRemoveItem = (id: string, reason?: string) => {
+  const doRemoveItem = (id: string, reason?: string, authorizedByPassword = false) => {
     const removed = items.find(i => i.id === id);
     if (currentOrder?.id) allowItemRemoval(String(currentOrder.id), id);
     const updatedItems = items.filter(i => i.id !== id);
@@ -818,7 +817,7 @@ export function ConsumerOrderModal({
           subtotal: removed.subtotal,
           impresso: Boolean(removed.printed),
           motivo: reason || 'Não informado',
-          autorizado_por_senha_mestra: reason !== MASTER_PASSWORD_NOT_CONFIGURED_REASON,
+          autorizado_por_senha_mestra: authorizedByPassword,
           executado_por: user?.name || user?.email,
         },
       });
@@ -829,6 +828,10 @@ export function ConsumerOrderModal({
   const handleRemoveItem = (id: string) => {
     const item = items.find(i => i.id === id);
     if (!item) return;
+    if (!requiresMasterPasswordForDeletion([item])) {
+      doRemoveItem(id, UNSENT_DELETION_REASON);
+      return;
+    }
     setPendingRemoveId(id);
   };
 
@@ -960,7 +963,7 @@ export function ConsumerOrderModal({
     setMoreOptionsOpen(false);
   };
 
-  const executeDeleteOrder = async (reason?: string) => {
+  const executeDeleteOrder = async (reason?: string, authorizedByPassword = false) => {
     const mesaNum = currentOrder?.tableNumber || tableNumber;
     const orderId = currentOrder?.id;
 
@@ -984,7 +987,7 @@ export function ConsumerOrderModal({
           })),
           pagamentos_parciais: currentOrder?.paymentSplits?.length || 0,
           motivo: reason || 'Não informado',
-          autorizado_por_senha_mestra: reason !== MASTER_PASSWORD_NOT_CONFIGURED_REASON,
+          autorizado_por_senha_mestra: authorizedByPassword,
           executado_por: user?.name || user?.email,
         },
       });
@@ -1710,14 +1713,15 @@ export function ConsumerOrderModal({
             item_nome: items.find(i => i.id === pendingRemoveId)?.name,
           }}
           confirmButtonLabel="Confirmar Exclusão do Item"
-          onAuthorized={({ reason }) => {
-            if (pendingRemoveId) doRemoveItem(pendingRemoveId, reason);
+          onAuthorized={({ reason, authorizedByPassword }) => {
+            if (pendingRemoveId) doRemoveItem(pendingRemoveId, reason, authorizedByPassword);
             setPendingRemoveId(null);
           }}
         />
 
         <MasterPasswordConfirmModal
           open={deleteConfirmOpen}
+          authorizationRequired={requiresMasterPasswordForDeletion(items)}
           onClose={() => setDeleteConfirmOpen(false)}
           title={`Excluir Pedido #${shortOrderId}`}
           description="Tem certeza que deseja excluir este pedido? Informe a Senha Mestra para liberar a comanda/mesa e registrar a operação nos logs de auditoria."
@@ -1730,8 +1734,8 @@ export function ConsumerOrderModal({
             quantidade_itens: items.length,
           }}
           confirmButtonLabel="Sim, Excluir Pedido"
-          onAuthorized={async ({ reason }) => {
-            await executeDeleteOrder(reason);
+          onAuthorized={async ({ reason, authorizedByPassword }) => {
+            await executeDeleteOrder(reason, authorizedByPassword);
           }}
         />
       </>
@@ -2416,14 +2420,15 @@ export function ConsumerOrderModal({
           item_nome: items.find(i => i.id === pendingRemoveId)?.name,
         }}
         confirmButtonLabel="Confirmar Exclusão do Item"
-        onAuthorized={({ reason }) => {
-          if (pendingRemoveId) doRemoveItem(pendingRemoveId, reason);
+        onAuthorized={({ reason, authorizedByPassword }) => {
+          if (pendingRemoveId) doRemoveItem(pendingRemoveId, reason, authorizedByPassword);
           setPendingRemoveId(null);
         }}
       />
 
       <MasterPasswordConfirmModal
         open={deleteConfirmOpen}
+        authorizationRequired={requiresMasterPasswordForDeletion(items)}
         onClose={() => setDeleteConfirmOpen(false)}
         title={`Excluir Pedido #${shortOrderId}`}
         description="Tem certeza que deseja excluir este pedido? Informe a Senha Mestra para liberar a comanda/mesa e registrar a operação nos logs de auditoria."
@@ -2436,8 +2441,8 @@ export function ConsumerOrderModal({
           quantidade_itens: items.length,
         }}
         confirmButtonLabel="Sim, Excluir Pedido"
-        onAuthorized={async ({ reason }) => {
-          await executeDeleteOrder(reason);
+        onAuthorized={async ({ reason, authorizedByPassword }) => {
+          await executeDeleteOrder(reason, authorizedByPassword);
         }}
       />
 

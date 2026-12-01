@@ -1,5 +1,8 @@
 # Roadmap
 
+- [x] Aplicar Senha Mestra somente à exclusão de itens enviados ou pedidos com itens enviados; preservar exceção de senha não configurada e registrar autorização real na auditoria.
+- [x] Validar 255 testes; conferir na sessão atual remoção de item novo persistida, reabertura e proteção do item enviado. Pedido de teste limpo sem impressão; auditoria confirmou ausência de autorização por senha na exclusão do item novo.
+
 - [x] Corrigir erro React ao abrir histórico de cobranças com forma de pagamento estruturada pelo Mercado Pago; erro reproduzido e 6 testes aprovados, sem alterar pagamentos. Conferência autenticada indisponível: não há conta correspondente ao solicitante.
 
 - [x] Investigar itens impressos ausentes no Zezinho; proteger lançamentos com pendências duráveis por loja, confirmação por revisão, atualização sem sobrescrever itens locais e salvamento antes da impressão. Comparação das comandas disponíveis com mesas abertas não encontrou itens ausentes.

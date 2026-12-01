@@ -1,5 +1,12 @@
 import { supabase } from '@/integrations/supabase/client';
 
+/** A fila aceita também é envio; itens novos não exigem Senha Mestra. */
+export function requiresMasterPasswordForDeletion(items: readonly { printed?: boolean }[]): boolean {
+  return items.some(item => item.printed === true);
+}
+
+export const UNSENT_DELETION_REASON = 'Item ou pedido ainda não enviado';
+
 /** Item já impresso só pode ser removido por admin ou atendente com permissão liberada. */
 export function needsAuthToRemoveItem(item: { printed?: boolean }, canRemovePrinted: boolean): boolean {
   return !!item.printed && !canRemovePrinted;

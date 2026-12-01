@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { MasterPasswordConfirmModal } from '@/components/MasterPasswordConfirmModal';
-import { MASTER_PASSWORD_NOT_CONFIGURED_REASON } from '@/lib/master-password';
+import { MASTER_PASSWORD_NOT_CONFIGURED_REASON, hashMasterPassword } from '@/lib/master-password';
+import { requiresMasterPasswordForDeletion, UNSENT_DELETION_REASON } from '@/lib/order-permissions';
 
 const TENANT_ID = 'tenant-modal-1';
 const PASSWORD_PLACEHOLDER = 'Digite a Senha Mestra (não é a senha de login)...';
@@ -48,10 +49,11 @@ vi.mock('@/integrations/supabase/client', () => ({
   },
 }));
 
-function renderModal(onAuthorized: ReturnType<typeof vi.fn>, onClose: ReturnType<typeof vi.fn>) {
+function renderModal(onAuthorized: ReturnType<typeof vi.fn>, onClose: ReturnType<typeof vi.fn>, items = [{ printed: true }]) {
   return render(
     <MasterPasswordConfirmModal
       open
+      authorizationRequired={requiresMasterPasswordForDeletion(items)}
       onClose={onClose}
       title="Confirmar Exclusão de Item"
       description="Informe a Senha Mestra do estabelecimento para autorizar a exclusão deste item."
@@ -78,7 +80,7 @@ describe('Modal de Senha Mestra só aparece quando configurada', () => {
     renderModal(onAuthorized, onClose);
 
     await waitFor(() =>
-      expect(onAuthorized).toHaveBeenCalledWith({ reason: MASTER_PASSWORD_NOT_CONFIGURED_REASON }),
+      expect(onAuthorized).toHaveBeenCalledWith({ reason: MASTER_PASSWORD_NOT_CONFIGURED_REASON, authorizedByPassword: false }),
     );
     expect(onClose).toHaveBeenCalled();
     expect(screen.queryByPlaceholderText(PASSWORD_PLACEHOLDER)).toBeNull();
@@ -95,5 +97,52 @@ describe('Modal de Senha Mestra só aparece quando configurada', () => {
     await screen.findByPlaceholderText(PASSWORD_PLACEHOLDER);
     expect(onAuthorized).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('exclui item novo sem autorização por senha mesmo com Senha Mestra configurada', async () => {
+    db.masterHash = 'hash-configurada';
+    const onAuthorized = vi.fn();
+    const onClose = vi.fn();
+    renderModal(onAuthorized, onClose, [{ printed: false }]);
+    await waitFor(() => expect(onAuthorized).toHaveBeenCalledWith({
+      reason: UNSENT_DELETION_REASON, authorizedByPassword: false,
+    }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('exclui pedido com todos os itens novos sem autorização por senha', async () => {
+    db.masterHash = 'hash-configurada';
+    const onAuthorized = vi.fn();
+    renderModal(onAuthorized, vi.fn(), [{ printed: false }, { printed: false }]);
+    await waitFor(() => expect(onAuthorized).toHaveBeenCalledWith({
+      reason: UNSENT_DELETION_REASON, authorizedByPassword: false,
+    }));
+  });
+
+  it('pedido misto não é excluído sem autorização quando a Senha Mestra está configurada', async () => {
+    db.masterHash = 'hash-configurada';
+    const onAuthorized = vi.fn();
+    renderModal(onAuthorized, vi.fn(), [{ printed: false }, { printed: true }]);
+    await screen.findByPlaceholderText(PASSWORD_PLACEHOLDER);
+    expect(onAuthorized).not.toHaveBeenCalled();
+  });
+
+  it('senha incorreta não autoriza exclusão de item enviado', async () => {
+    db.masterHash = await hashMasterPassword(TENANT_ID, 'Mestra@2026');
+    const onAuthorized = vi.fn();
+    renderModal(onAuthorized, vi.fn());
+    fireEvent.change(await screen.findByPlaceholderText(PASSWORD_PLACEHOLDER), { target: { value: 'Errada@2026' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar Exclusão do Item' }));
+    await screen.findByRole('alert');
+    expect(onAuthorized).not.toHaveBeenCalled();
+  });
+
+  it('senha correta autoriza exclusão de item enviado e identifica autorização real', async () => {
+    db.masterHash = await hashMasterPassword(TENANT_ID, 'Mestra@2026');
+    const onAuthorized = vi.fn();
+    renderModal(onAuthorized, vi.fn());
+    fireEvent.change(await screen.findByPlaceholderText(PASSWORD_PLACEHOLDER), { target: { value: 'Mestra@2026' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar Exclusão do Item' }));
+    await waitFor(() => expect(onAuthorized).toHaveBeenCalledWith({ reason: '', authorizedByPassword: true }));
   });
 });
