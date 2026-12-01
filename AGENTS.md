@@ -1,5 +1,7 @@
 # Architecture decisions
 
+- Admin password mismatches return HTTP 200 with success=false; reserve HTTP errors for request/session/service failures so master-password distinctness checks do not report runtime failures or authorize invalid credentials.
+
 - Resolve recipe ingredient aliases in getPreselectedFlavorsForProduct for both explicit defaults and description matching, preserving catalog names and recipe pricing without mutating catalog classifications.
 
 - StoreContext reads share a session/tenant-scoped SharedRefresh flight per entity (orders and tables share one key); realtime and post-write invalidations require a trailing read, while focus/poll overlap joins existing reads, so deduplication never drops changes and settled data is not cached.
