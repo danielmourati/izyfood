@@ -11,11 +11,11 @@ import { useStore } from '@/contexts/StoreContext';
 import { supabase } from '@/integrations/supabase/client';
 import { Order, PaymentMethod, PaymentSplit, Customer } from '@/types';
 import { fmt, formatBRLInput, parseBRLInput } from '@/lib/utils';
-import { generatePixPayload } from '@/lib/qrcode';
+import { PixPaymentView } from '@/components/PixPaymentView';
 import {
   CreditCard, QrCode, Wallet, Banknote, Plus, Trash2, Percent, DollarSign,
   Ticket, Star, AlertTriangle, ExternalLink, ChevronDown, ChevronUp, Printer,
-  Info, CheckCircle2, ChevronLeft, ShoppingBag, X, Check, Copy, Search, Brush, UserPlus, Menu
+  Info, CheckCircle2, ChevronLeft, ShoppingBag, X, Check, Search, Brush, UserPlus, Menu
 } from 'lucide-react';
 import { useTenantNavigate } from '@/hooks/use-tenant-navigate';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -49,7 +49,7 @@ const paymentMethodsConfig: { key: PaymentMethod; cardSubtype?: 'credito' | 'deb
 
 export function CheckoutModal({ open, onClose, order, selectedCustomerId, onComplete }: CheckoutModalProps) {
   const navigate = useTenantNavigate();
-  const { completeSale, customers, setCustomers, coupons, products, isCashRegisterOpen, settings, printSettings, setOrders, orders: storeOrders } = useStore();
+  const { completeSale, customers, setCustomers, coupons, products, isCashRegisterOpen, settings, setOrders, orders: storeOrders } = useStore();
   const { user } = useAuth();
   const { printBill } = usePrinter();
 
@@ -417,11 +417,6 @@ export function CheckoutModal({ open, onClose, order, selectedCustomerId, onComp
   const cashChange = cashSplit && cashGiven ? parseBRLInput(cashGiven) - cashSplit.amount : 0;
   const shortOrderId = order.id.slice(0, 4);
 
-  // PIX key & QR code string
-  const pixKey = printSettings?.pixKey || '';
-  const pixAmount = activeSubModal === 'pix' ? parseBRLInput(subAmountStr) : remaining;
-  const pixPayload = pixKey ? generatePixPayload(pixKey, pixAmount > 0 ? pixAmount : finalTotal, printSettings.storeName || 'IZYFOOD') : '';
-
   const isMobile = useIsMobile();
   // Tela cheia no mobile não é janela padrão: registra a própria camada de ESC.
   useEscapeLayer(open && isMobile, onClose);
@@ -702,13 +697,15 @@ export function CheckoutModal({ open, onClose, order, selectedCustomerId, onComp
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
           {activeSubModal === 'fiado' ? (
             renderFiadoView()
+          ) : activeSubModal === 'pix' ? (
+            <PixPaymentView value={subAmountStr} remaining={remaining} onValueChange={setSubAmountStr}
+              onBack={() => setActiveSubModal('list')} onConfirm={handleSavePixSplit} />
           ) : activeSubModal !== 'list' ? (
             <div className="space-y-4">
               <div className="border border-border bg-card p-4 rounded-md space-y-3">
                 <div>
                   <h3 className="font-bold text-foreground">
                     {activeSubModal === 'dinheiro' && 'Pagamento em Dinheiro'}
-                    {activeSubModal === 'pix' && 'Pagamento por PIX'}
                     {activeSubModal === 'cartao' && `Pagamento no Cartão (${cardSubtype})`}
                   </h3>
                   <p className="text-xs text-muted-foreground">Saldo restante: R$ {fmt(remaining)}</p>
@@ -724,10 +721,6 @@ export function CheckoutModal({ open, onClose, order, selectedCustomerId, onComp
                 </div>
 
 
-                {activeSubModal === 'pix' && pixKey && (
-                  <p className="text-xs text-muted-foreground">Chave PIX: <strong>{pixKey}</strong></p>
-                )}
-
                 <div className="flex gap-2 pt-2">
                   <Button variant="outline" className="flex-1" onClick={() => setActiveSubModal('list')}>
                     <ChevronLeft className="h-4 w-4 mr-1" /> Voltar
@@ -735,8 +728,7 @@ export function CheckoutModal({ open, onClose, order, selectedCustomerId, onComp
                   <Button
                     className="flex-1"
                     onClick={() => {
-                      if (activeSubModal === 'pix') handleSavePixSplit();
-                      else if (activeSubModal === 'dinheiro' || activeSubModal === 'cartao') handleSaveSubSplit(activeSubModal);
+                      if (activeSubModal === 'dinheiro' || activeSubModal === 'cartao') handleSaveSubSplit(activeSubModal);
                     }}
                   >
                     <Check className="h-4 w-4 mr-1" /> Adicionar
@@ -1348,97 +1340,10 @@ export function CheckoutModal({ open, onClose, order, selectedCustomerId, onComp
           {/* VIEW 4: Fiado Sub-Modal (Matching Anexo Image 3) */}
           {activeSubModal === 'fiado' && renderFiadoView()}
 
-          {/* VIEW 5: PIX Sub-Modal */}
+          {/* PIX: same amount entry on desktop and mobile */}
           {activeSubModal === 'pix' && (
-            <div className="p-6 max-w-md mx-auto space-y-5 bg-card text-card-foreground text-center">
-              <div className="space-y-1">
-                <h4 className="text-lg font-extrabold text-foreground">Pagamento por PIX</h4>
-                <p className="text-xs text-muted-foreground">Escaneie o QR Code ou copie o código Pix</p>
-              </div>
-
-              <div className="space-y-1 text-left">
-                <Label className="text-xs font-semibold">Valor no PIX</Label>
-                <CurrencyInput
-                  value={subAmountStr}
-                  onValueChange={setSubAmountStr}
-                  className="h-12 text-lg font-bold text-center bg-background"
-                />
-              </div>
-
-              {!pixKey ? (
-                <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-md text-left space-y-3">
-                  <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-xs">
-                    <AlertTriangle className="h-5 w-5 shrink-0" />
-                    <span>Nenhuma Chave PIX Cadastrada</span>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Você pode registrar o pagamento normalmente. Para gerar o QR Code dinâmico, cadastre a Chave PIX no menu Configurações.
-                  </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => { onClose(); navigate('/configuracoes'); }}
-                    className="w-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
-                  >
-                    Ir para Configurações
-                  </Button>
-                </div>
-              ) : (
-                <div className="space-y-4 bg-background border border-border p-4 rounded-md">
-                  <div className="text-center">
-                    <span className="text-xs text-muted-foreground block">Valor a pagar:</span>
-                    <span className="text-2xl font-extrabold text-primary">R$ {fmt(parseBRLInput(subAmountStr))}</span>
-                  </div>
-
-                  {/* Generated QR Code Image */}
-                  <div className="flex justify-center py-2">
-                    <div className="p-2 bg-white rounded-lg shadow-sm border border-border">
-                      <img
-                        src={`https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent(pixPayload)}&size=180x180`}
-                        alt="QR Code Pix"
-                        className="w-44 h-44 object-contain"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="text-xs text-muted-foreground font-mono bg-muted/40 p-2 rounded truncate max-w-full">
-                    Chave: <strong className="text-foreground">{pixKey}</strong>
-                  </div>
-
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => {
-                      navigator.clipboard.writeText(pixPayload);
-                      toast.success('Código Pix Copia e Cola copiado para a área de transferência!');
-                    }}
-                    className="w-full bg-card hover:bg-muted text-xs font-bold gap-2 border-border"
-                  >
-                    <Copy className="h-4 w-4" /> Copiar Código Pix
-                  </Button>
-                </div>
-              )}
-
-              {/* Action Buttons */}
-              <div className="flex justify-between items-center pt-4 border-t border-border">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setActiveSubModal('list')}
-                  className="bg-secondary hover:bg-secondary/80 text-secondary-foreground font-bold h-10 px-5 text-xs border-border"
-                >
-                  <ChevronLeft className="h-4 w-4 mr-1" /> Voltar
-                </Button>
-
-                <Button
-                  type="button"
-                  onClick={handleSavePixSplit}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold h-10 px-6 text-xs shadow-md"
-                >
-                  <Check className="h-4 w-4 mr-1" /> Confirmar Pagamento Pix
-                </Button>
-              </div>
-            </div>
+            <PixPaymentView value={subAmountStr} remaining={remaining} onValueChange={setSubAmountStr}
+              onBack={() => setActiveSubModal('list')} onConfirm={handleSavePixSplit} />
           )}
 
         </div>

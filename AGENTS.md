@@ -1,5 +1,7 @@
 # Architecture decisions
 
+- Checkout PIX uses a shared PixPaymentView on desktop and mobile so amount entry, focus and quick amounts stay consistent without generating payment QR payloads.
+
 - Deletion paths share requiresMasterPasswordForDeletion using item.printed (including accepted queued items); MasterPasswordConfirmModal returns explicit authorizedByPassword for audit so bypasses never imply password validation.
 
 - Admin password mismatches return HTTP 200 with success=false; reserve HTTP errors for request/session/service failures so master-password distinctness checks do not report runtime failures or authorize invalid credentials.

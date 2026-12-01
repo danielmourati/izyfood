@@ -1,5 +1,7 @@
 # Roadmap
 
+- [x] Substituir QR Code do checkout PIX por campo focado e destacado e atalhos de valores no desktop/mobile; 10 testes aprovados, conferência autenticada de foco e soma, PIX parcial salvo e relido ao reabrir, nenhuma requisição de QR Code. Dois pedidos de teste excluídos sem impressão ou venda.
+
 - [x] Aplicar Senha Mestra somente à exclusão de itens enviados ou pedidos com itens enviados; preservar exceção de senha não configurada e registrar autorização real na auditoria.
 - [x] Validar 255 testes; conferir na sessão atual remoção de item novo persistida, reabertura e proteção do item enviado. Pedido de teste limpo sem impressão; auditoria confirmou ausência de autorização por senha na exclusão do item novo.
 
