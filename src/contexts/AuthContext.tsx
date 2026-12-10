@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { User as SupabaseUser } from '@supabase/supabase-js';
 import { formatAuthError, withRetry } from '@/lib/auth-errors';
@@ -21,7 +21,7 @@ export interface AppUser {
 interface AuthContextType {
   user: AppUser | null;
   loading: boolean;
-  login: (email: string, password: string, slug?: string) => Promise<{ success: boolean; error?: string; role?: AppRole; tenantSlug?: string }>;
+  login: (email: string, password: string, slug?: string, selectedStore?: string) => Promise<{ success: boolean; error?: string; role?: AppRole; tenantSlug?: string; stores?: { id: string; name: string; slug: string }[] }>;
   logout: () => Promise<void>;
   isAdmin: boolean;
 }
@@ -122,6 +122,7 @@ async function loadAppUser(supaUser: SupabaseUser): Promise<AppUser | null> {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const applyingGeneralLogin = useRef(false);
   const [user, setUserState] = useState<AppUser | null>(() => {
     if (typeof window !== 'undefined') {
       const storedDemo = localStorage.getItem('izyfood_demo_user');
@@ -166,6 +167,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     // Set up auth state listener.
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (applyingGeneralLogin.current) return;
       if (event === 'INITIAL_SESSION') {
         return;
       }
@@ -175,7 +177,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (!active) return;
           fetchAppUser(supaUser)
             .then(appUser => {
-              if (active) {
+              if (active && !applyingGeneralLogin.current) {
                 setUser(appUser);
                 setLoading(false);
               }
@@ -233,7 +235,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const login = async (emailStr: string, passwordStr: string, slug?: string) => {
+  const login = async (emailStr: string, passwordStr: string, slug?: string, selectedStore?: string) => {
     const cleanEmail = emailStr.trim();
     let authEmail = cleanEmail;
     const cleanPassword = passwordStr;
@@ -246,7 +248,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     try {
       const startedAt = Date.now();
-      const remaining = () => Math.max(1000, LOGIN_TIMEOUT_MS - (Date.now() - startedAt));
+      const remaining = () => Math.max(1000, (slug ? LOGIN_TIMEOUT_MS : 25000) - (Date.now() - startedAt));
+      if (!slug) {
+        const { data, error } = await withTimeout(
+          supabase.functions.invoke('general-login', { body: { email: cleanEmail, password: cleanPassword, ...(selectedStore ? { selectedStore } : {}) } }),
+          remaining(),
+        );
+        if (error) return { success: false, error: 'Não foi possível verificar os acessos. Tente novamente em alguns instantes.' };
+        if (data?.stores?.length > 1) return { success: false, stores: data.stores as { id: string; name: string; slug: string }[] };
+        if (data?.success !== true || !data?.session) return { success: false, error: data?.error || 'E-mail ou senha incorretos. Verifique suas credenciais e tente novamente.' };
+        const expectedStore = data.store;
+        applyingGeneralLogin.current = true;
+        const { data: sessionData, error: sessionError } = await withTimeout(supabase.auth.setSession(data.session), remaining());
+        if (sessionError || !sessionData.user) {
+          await withTimeout(supabase.auth.signOut({ scope: 'local' }), 3000).catch(() => {});
+          setUser(null);
+          return { success: false, error: 'Não foi possível iniciar a sessão. Tente novamente.' };
+        }
+        const appUser = await withTimeout(fetchAppUser(sessionData.user), remaining());
+        const matches = expectedStore?.id === 'superadmin'
+          ? appUser?.role === 'superadmin'
+          : appUser?.tenantId === expectedStore?.id && appUser?.tenantSlug === expectedStore?.slug;
+        if (!appUser || !matches) {
+          await supabase.auth.signOut({ scope: 'local' });
+          setUser(null);
+          return { success: false, error: 'Não foi possível confirmar o acesso à loja. Tente novamente.' };
+        }
+        setUser(appUser);
+        return { success: true, role: appUser.role, tenantSlug: appUser.tenantSlug };
+      }
       if (cleanEmail) {
         const { data: resolved } = await withTimeout<any>(
           slug
@@ -309,6 +339,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         tenantSlug: resolvedUser?.tenantSlug,
       };
     } catch (err: any) {
+      if (applyingGeneralLogin.current) {
+        await withTimeout(supabase.auth.signOut({ scope: 'local' }), 3000).catch(() => {});
+        setUser(null);
+      }
       if (isDemo) {
         const demoUser: AppUser = {
           id: 'demo-admin-id',
@@ -325,6 +359,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (err instanceof TimeoutError) return { success: false, error: err.message };
       return { success: false, error: formatAuthError(err) };
+    } finally {
+      applyingGeneralLogin.current = false;
     }
   };
 

@@ -1,5 +1,9 @@
 # Roadmap
 
+- [x] Corrigir login geral com identificação pela senha e escolha apenas entre lojas autorizadas; função general-login implantada, contas e senhas preservadas, login específico mantido.
+- [x] Validar 19 testes das regras de acesso e escolha, função com Deno check, rejeição real de credenciais inexistentes e campos inválidos; escolha e cancelamento desktop/mobile conferidos com respostas simuladas, sem criar contas ou alterar senhas.
+- [ ] Conferir entrada real das contas Oasis e Super Admin no endereço publicado — depende da publicação da tela e do proprietário informar a senha diretamente no sistema; nenhuma senha da imagem foi usada.
+
 - [x] Substituir QR Code do checkout PIX por campo focado e destacado e atalhos de valores no desktop/mobile; 10 testes aprovados, conferência autenticada de foco e soma, PIX parcial salvo e relido ao reabrir, nenhuma requisição de QR Code. Dois pedidos de teste excluídos sem impressão ou venda.
 
 - [x] Aplicar Senha Mestra somente à exclusão de itens enviados ou pedidos com itens enviados; preservar exceção de senha não configurada e registrar autorização real na auditoria.
