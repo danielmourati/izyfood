@@ -59,3 +59,7 @@
 - [x] Carregar vendas e históricos por período com paginação; totais percorrem todas as páginas e fechamento relê todo o turno; índices aplicados e uso confirmado.
 - [x] Testar recargas seletivas, históricos e lançamentos pendentes: 39 testes aprovados, compilação sem erros.
 - [ ] Conferir atualização entre aparelhos reais e históricos com login — sessão automática não encontra conta do solicitante; aguarda login na prévia.
+
+## Filial Pastelão Sousa
+- [x] Loja `/pastelao-sousa-filial` criada com cardápio, 80 mesas, logo próprio e PRO mensal por 30 dias.
+- [ ] Criar a administradora Ana Kelly (araujioana@gmail.com) na filial — aguarda um Super Admin conectado na pré-visualização (ação `create` de manage-users com role admin).
