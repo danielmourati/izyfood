@@ -107,7 +107,7 @@ export default function DiagnosticoSync() {
   useEffect(() => {
     const channels: RealtimeChannel[] = MONITORED_TABLES.map(table => {
       const channel = supabase
-        .channel(`diag-${table}`)
+        .channel(`diag-${table}-${crypto.randomUUID()}`)
         .on(
           'postgres_changes' as any,
           { event: '*', schema: 'public', table },

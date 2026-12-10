@@ -1,5 +1,7 @@
 # Roadmap
 
+- [x] Corrigir colisão de canais ao reconectar Produtos; nomes únicos por assinatura também no diagnóstico e no servidor de impressão, mantendo os tópicos compartilhados. 17 testes aprovados e compilação sem erros; reconexão real, navegação e recarga conferidas com sessão da Pizzaria Oasis, sem alterar dados.
+
 - [x] Corrigir login geral com identificação pela senha e escolha apenas entre lojas autorizadas; função general-login implantada, contas e senhas preservadas, login específico mantido.
 - [x] Validar 19 testes das regras de acesso e escolha, função com Deno check, rejeição real de credenciais inexistentes e campos inválidos; escolha e cancelamento desktop/mobile conferidos com respostas simuladas, sem criar contas ou alterar senhas.
 - [ ] Conferir entrada real das contas Oasis e Super Admin no endereço publicado — depende da publicação da tela e do proprietário informar a senha diretamente no sistema; nenhuma senha da imagem foi usada.

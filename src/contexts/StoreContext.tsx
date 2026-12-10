@@ -946,7 +946,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     channelRef.current = broadcastChannel;
 
     // Database postgres_changes channel
-    const dbChannelName = `store-tenant-db-${tenantKey}`;
+    // removeChannel is asynchronous; never reuse a still-subscribed channel
+    // during reconnects, effect remounts or Fast Refresh. Broadcast stays shared.
+    const dbChannelName = `store-tenant-db-${tenantKey}-${crypto.randomUUID()}`;
     const tenantFilter = user?.tenantId ? `tenant_id=eq.${user.tenantId}` : undefined;
     const dbChannel = supabase.channel(dbChannelName)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'orders', ...(tenantFilter ? { filter: tenantFilter } : {}) }, () => {

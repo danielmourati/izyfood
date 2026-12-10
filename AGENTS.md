@@ -1,5 +1,7 @@
 # Architecture decisions
 
+- Use unique per-subscription postgres_changes channel names to avoid cached channels during async removal; keep broadcast and presence topics stable.
+
 - Checkout PIX uses a shared PixPaymentView on desktop and mobile so amount entry, focus and quick amounts stay consistent without generating payment QR payloads.
 
 - Deletion paths share requiresMasterPasswordForDeletion using item.printed (including accepted queued items); MasterPasswordConfirmModal returns explicit authorizedByPassword for audit so bypasses never imply password validation.
