@@ -1,5 +1,7 @@
 # Roadmap
 
+- [x] Logo: compressão automática proporcional e transparente (até 1024 px/512 KB; origem até 20 MB), confirmação do salvamento e feedback junto ao campo sem toast. 7 testes aprovados; anexo enviado e lido comprimido (~48 KB), imagem >5 MB reduzida (~406 KB), falha simulada permite tentar novamente. Atualização do logo simulada na tela para preservar a identidade atual; arquivos temporários removidos. Falha original não reproduzida no armazenamento real; políticas mantidas.
+
 - [x] Separar configuração e lista de sabores da pizza no fluxo compartilhado de Mesas/Balcão e Localizar Produto; retorno preserva escolhas, lista com rolagem e rodapé acessível. 30 testes aprovados; celular de 390×600 e computador conferidos na Pizzaria Oasis sem concluir pedidos; compilação sem erros.
 
 - [x] Corrigir colisão de canais ao reconectar Produtos; nomes únicos por assinatura também no diagnóstico e no servidor de impressão, mantendo os tópicos compartilhados. 17 testes aprovados e compilação sem erros; reconexão real, navegação e recarga conferidas com sessão da Pizzaria Oasis, sem alterar dados.

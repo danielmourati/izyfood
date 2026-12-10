@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { uploadTenantLogo } from '@/lib/tenant-logo';
 import { PasswordInput } from '@/components/ui/password-input';
 import { CurrencyInput } from '@/components/ui/currency-input';
 import { Label } from '@/components/ui/label';
@@ -169,6 +170,7 @@ function GeralTab() {
   const [tenantName, setTenantName] = useState('');
   const [tenantLogo, setTenantLogo] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [logoStatus, setLogoStatus] = useState<{ kind: 'idle' | 'success' | 'error'; message: string }>({ kind: 'idle', message: '' });
   const [savingGeneral, setSavingGeneral] = useState(false);
   const [saveStatus, setSaveStatus] = useState<{ kind: 'idle' | 'saved' | 'error'; message: string }>({ kind: 'idle', message: '' });
 
@@ -350,59 +352,14 @@ function GeralTab() {
     const file = input.files?.[0];
     if (!file || !user?.tenantId) return;
 
-    if (!file.type.startsWith('image/')) {
-      toast.error('Selecione um arquivo de imagem válido.');
-      input.value = '';
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error('A imagem deve ter no máximo 5MB.');
-      input.value = '';
-      return;
-    }
-
     setUploading(true);
+    setLogoStatus({ kind: 'idle', message: 'Preparando e enviando imagem...' });
     try {
-      const nameExt = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : '';
-      const typeExt = file.type.split('/')[1]?.toLowerCase();
-      const ext = (nameExt && /^[a-z0-9]+$/.test(nameExt) ? nameExt : typeExt) || 'png';
-      const path = `${user.tenantId}/logo-${Date.now()}.${ext}`;
-
-      const { error: uploadError } = await supabase.storage
-        .from('tenant-assets')
-        .upload(path, file, { upsert: true, contentType: file.type, cacheControl: '3600' });
-      if (uploadError) {
-        console.error('[logo-upload] storage error:', uploadError);
-        toast.error(`Erro ao enviar logo: ${uploadError.message}`);
-        return;
-      }
-
-      // tenant-assets bucket is private; generate a long-lived signed URL for display.
-      const { data: signedData, error: signedError } = await supabase.storage
-        .from('tenant-assets')
-        .createSignedUrl(path, 60 * 60 * 24 * 365 * 10); // 10 years
-      if (signedError || !signedData?.signedUrl) {
-        console.error('[logo-upload] signed url error:', signedError);
-        toast.error('Não foi possível gerar URL do logo.');
-        return;
-      }
-      const logoUrl = signedData.signedUrl;
-
-      const { error: updateError } = await supabase
-        .from('tenants')
-        .update({ logo: logoUrl })
-        .eq('id', user.tenantId);
-      if (updateError) {
-        console.error('[logo-upload] tenants update error:', updateError);
-        toast.error(`Não foi possível salvar o logo: ${updateError.message}`);
-        return;
-      }
-
-      setTenantLogo(logoUrl);
-      toast.success('Logo atualizada!');
-    } catch (err: any) {
-      console.error('[logo-upload] unexpected error:', err);
-      toast.error('Erro inesperado ao enviar logo.');
+      const result = await uploadTenantLogo(user.tenantId, file);
+      setTenantLogo(result.url);
+      setLogoStatus({ kind: 'success', message: `Logo comprimido e salvo (${Math.max(1, Math.round(result.bytes / 1024))} KB).` });
+    } catch (err: unknown) {
+      setLogoStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Não foi possível enviar o logo. Tente novamente.' });
     } finally {
       setUploading(false);
       input.value = '';
@@ -541,8 +498,14 @@ function GeralTab() {
               </div>
               <label className="cursor-pointer">
                 <span className="text-xs text-primary hover:underline">{uploading ? 'Enviando...' : 'Alterar logo'}</span>
-                <input type="file" accept="image/*" className="hidden" onChange={handleLogoUpload} disabled={uploading} />
+                <input aria-label="Alterar logo" type="file" accept="image/*" className="hidden" onChange={handleLogoUpload} disabled={uploading} />
               </label>
+              <p className="text-xs text-muted-foreground max-w-60">Compressão automática; imagens de até 20 MB.</p>
+              {logoStatus.message && (
+                <p role={logoStatus.kind === 'error' ? 'alert' : 'status'} className={`text-xs max-w-60 ${logoStatus.kind === 'error' ? 'text-destructive' : logoStatus.kind === 'success' ? 'text-success' : 'text-muted-foreground'}`}>
+                  {logoStatus.message}
+                </p>
+              )}
             </div>
             <div className="flex-1 space-y-2">
               <Label>Nome do Estabelecimento</Label>
