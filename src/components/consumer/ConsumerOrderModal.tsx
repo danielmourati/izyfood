@@ -1191,7 +1191,7 @@ export function ConsumerOrderModal({
               </div>
 
               {pizzaModalCategory && pizzaInitialProduct ? (
-                <div className="flex-1 overflow-hidden flex flex-col">
+                <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
                   <PizzaOrderStep
                     category={pizzaModalCategory}
                     products={activeProducts}
@@ -2164,7 +2164,7 @@ export function ConsumerOrderModal({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="flex-1 overflow-hidden flex flex-col">
+            <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
               <PizzaOrderStep
                 category={pizzaModalCategory}
                 products={activeProducts}

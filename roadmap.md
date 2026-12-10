@@ -1,5 +1,7 @@
 # Roadmap
 
+- [x] Separar configuração e lista de sabores da pizza no fluxo compartilhado de Mesas/Balcão e Localizar Produto; retorno preserva escolhas, lista com rolagem e rodapé acessível. 30 testes aprovados; celular de 390×600 e computador conferidos na Pizzaria Oasis sem concluir pedidos; compilação sem erros.
+
 - [x] Corrigir colisão de canais ao reconectar Produtos; nomes únicos por assinatura também no diagnóstico e no servidor de impressão, mantendo os tópicos compartilhados. 17 testes aprovados e compilação sem erros; reconexão real, navegação e recarga conferidas com sessão da Pizzaria Oasis, sem alterar dados.
 
 - [x] Corrigir login geral com identificação pela senha e escolha apenas entre lojas autorizadas; função general-login implantada, contas e senhas preservadas, login específico mantido.
