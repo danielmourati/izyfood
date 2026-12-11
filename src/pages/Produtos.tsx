@@ -131,6 +131,7 @@ const Produtos = () => {
 
   // Modal de Observações e Adicionais
   const [optsDialogOpen, setOptsDialogOpen] = useState(false);
+  const [optSearch, setOptSearch] = useState('');
   const [optFormOpen, setOptFormOpen] = useState(false);
   const [editingOptId, setEditingOptId] = useState<string | null>(null);
   const [optForm, setOptForm] = useState(emptyNoteOptionForm);
@@ -483,18 +484,30 @@ const Produtos = () => {
     return noteOptions.filter(o => o.categoryIds.includes(form.categoryId));
   }, [noteOptions, form.categoryId]);
 
-  const noteItems = useMemo(() => noteOptions.filter(o => o.type === 'note'), [noteOptions]);
+  const optQuery = normalize(optSearch.trim());
+  const filteredNoteOptions = useMemo(() => {
+    if (!optQuery) return noteOptions;
+    return noteOptions.filter(o => {
+      if (normalize(o.name).includes(optQuery)) return true;
+      const catNames = (o.categoryIds || [])
+        .map(cid => categories.find(c => c.id === cid)?.name || '')
+        .join(' ');
+      return normalize(catNames).includes(optQuery);
+    });
+  }, [noteOptions, categories, optQuery]);
+
+  const noteItems = useMemo(() => filteredNoteOptions.filter(o => o.type === 'note'), [filteredNoteOptions]);
   const borderItems = useMemo(
-    () => noteOptions.filter(o => o.type === 'complement' && isBorderOption(o)),
-    [noteOptions]
+    () => filteredNoteOptions.filter(o => o.type === 'complement' && isBorderOption(o)),
+    [filteredNoteOptions]
   );
   const additionalItems = useMemo(
-    () => noteOptions.filter(o => o.type === 'complement' && !isBorderOption(o) && (!o.classification || o.classification === 'additional')),
-    [noteOptions]
+    () => filteredNoteOptions.filter(o => o.type === 'complement' && !isBorderOption(o) && (!o.classification || o.classification === 'additional')),
+    [filteredNoteOptions]
   );
   const complementFlavorItems = useMemo(
-    () => noteOptions.filter(o => o.type === 'complement' && (o.classification === 'flavor' || o.classification === 'both')),
-    [noteOptions]
+    () => filteredNoteOptions.filter(o => o.type === 'complement' && (o.classification === 'flavor' || o.classification === 'both')),
+    [filteredNoteOptions]
   );
 
   return (
@@ -1623,7 +1636,13 @@ const Produtos = () => {
       </Dialog>
 
       {/* Modal Central de Observações, Adicionais & Complementos */}
-      <Dialog open={optsDialogOpen} onOpenChange={setOptsDialogOpen}>
+      <Dialog
+        open={optsDialogOpen}
+        onOpenChange={open => {
+          setOptsDialogOpen(open);
+          if (!open) setOptSearch('');
+        }}
+      >
         <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col p-0 overflow-hidden">
           <DialogHeader className="p-5 border-b flex flex-row items-center justify-between">
             <DialogTitle className="flex items-center gap-2">
@@ -1632,42 +1651,75 @@ const Produtos = () => {
             </DialogTitle>
           </DialogHeader>
 
-          <div className="p-4 bg-muted/20 border-b flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              className="flex-1 gap-1 text-xs"
-              onClick={() => openCreateOpt('note')}
-            >
-              <Plus className="h-3.5 w-3.5" /> Nova Observação
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="flex-1 gap-1 text-xs"
-              onClick={() => openCreateOpt('complement', 'additional')}
-            >
-              <Plus className="h-3.5 w-3.5" /> Novo Adicional
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="flex-1 gap-1 text-xs"
-              onClick={() => openCreateOpt('complement', 'border')}
-            >
-              <Plus className="h-3.5 w-3.5" /> Nova Borda
-            </Button>
-            <Button
-              size="sm"
-              className="flex-1 gap-1 text-xs"
-              onClick={() => openCreateOpt('complement', 'flavor')}
-            >
-              <Plus className="h-3.5 w-3.5" /> Novo Complemento / Sabor
-            </Button>
+          <div className="p-4 bg-muted/20 border-b space-y-3">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                className="flex-1 gap-1 text-xs"
+                onClick={() => openCreateOpt('note')}
+              >
+                <Plus className="h-3.5 w-3.5" /> Nova Observação
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="flex-1 gap-1 text-xs"
+                onClick={() => openCreateOpt('complement', 'additional')}
+              >
+                <Plus className="h-3.5 w-3.5" /> Novo Adicional
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="flex-1 gap-1 text-xs"
+                onClick={() => openCreateOpt('complement', 'border')}
+              >
+                <Plus className="h-3.5 w-3.5" /> Nova Borda
+              </Button>
+              <Button
+                size="sm"
+                className="flex-1 gap-1 text-xs"
+                onClick={() => openCreateOpt('complement', 'flavor')}
+              >
+                <Plus className="h-3.5 w-3.5" /> Novo Complemento / Sabor
+              </Button>
+            </div>
+
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input
+                value={optSearch}
+                onChange={e => setOptSearch(e.target.value)}
+                placeholder="Buscar observação, borda, adicional ou sabor..."
+                className="pl-9 pr-9 h-9 text-sm bg-background"
+              />
+              {optSearch && (
+                <button
+                  type="button"
+                  onClick={() => setOptSearch('')}
+                  aria-label="Limpar busca"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-0.5 rounded"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto p-5 space-y-6">
+            {optQuery &&
+              noteItems.length === 0 &&
+              borderItems.length === 0 &&
+              additionalItems.length === 0 &&
+              complementFlavorItems.length === 0 && (
+                <div className="text-center py-8 text-sm text-muted-foreground border border-dashed rounded-lg">
+                  Nenhuma opção encontrada para <strong>"{optSearch.trim()}"</strong>.
+                </div>
+              )}
+
             {/* 1. Observações Livres */}
+            {(!optQuery || noteItems.length > 0) && (
             <div>
               <h3 className="text-xs font-semibold uppercase text-muted-foreground mb-2 flex items-center gap-1.5">
                 <span className="inline-block w-2 h-2 rounded-full bg-secondary" />
@@ -1725,8 +1777,10 @@ const Produtos = () => {
                 </div>
               )}
             </div>
+            )}
 
             {/* 2. Bordas (Grátis e Pagas) */}
+            {(!optQuery || borderItems.length > 0) && (
             <div>
               <h3 className="text-xs font-semibold uppercase text-muted-foreground mb-2 flex items-center gap-1.5">
                 <span className="inline-block w-2 h-2 rounded-full bg-purple-500" />
@@ -1785,8 +1839,10 @@ const Produtos = () => {
                 </div>
               )}
             </div>
+            )}
 
             {/* 3. Adicionais */}
+            {(!optQuery || additionalItems.length > 0) && (
             <div>
               <h3 className="text-xs font-semibold uppercase text-muted-foreground mb-2 flex items-center gap-1.5">
                 <span className="inline-block w-2 h-2 rounded-full bg-primary" />
@@ -1845,8 +1901,10 @@ const Produtos = () => {
                 </div>
               )}
             </div>
+            )}
 
             {/* 3. Complementos e Sabores */}
+            {(!optQuery || complementFlavorItems.length > 0) && (
             <div>
               <h3 className="text-xs font-semibold uppercase text-muted-foreground mb-2 flex items-center gap-1.5">
                 <span className="inline-block w-2 h-2 rounded-full bg-amber-500" />
@@ -1905,6 +1963,7 @@ const Produtos = () => {
                 </div>
               )}
             </div>
+            )}
           </div>
         </DialogContent>
       </Dialog>
