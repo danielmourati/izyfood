@@ -3,6 +3,7 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1'
+import { adminPasswordMismatch } from './result.ts'
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
@@ -61,7 +62,7 @@ Deno.serve(async (req) => {
         return json({ success: true, admin_id: data.user.id, admin_name: c.name || c.email })
       }
     }
-    return json({ error: 'Senha de administrador incorreta' }, 401)
+    return adminPasswordMismatch(corsHeaders)
   } catch (err) {
     return json({ error: (err as Error).message }, 500)
   }

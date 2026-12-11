@@ -151,11 +151,7 @@ export function usePrintHost() {
       } catch {}
     }, 10 * 1000);
 
-    const channelName = `print-jobs-host:${tenantId}:${getDeviceId()}`;
-    const existing = supabase.getChannels().find(c => c.topic === `realtime:${channelName}`);
-    if (existing) {
-      supabase.removeChannel(existing);
-    }
+    const channelName = `print-jobs-host:${tenantId}:${getDeviceId()}:${crypto.randomUUID()}`;
 
     const channel = supabase
       .channel(channelName)

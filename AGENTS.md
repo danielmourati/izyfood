@@ -1,5 +1,13 @@
 # Architecture decisions
 
+- Use unique per-subscription postgres_changes channel names to avoid cached channels during async removal; keep broadcast and presence topics stable.
+
+- Checkout PIX uses a shared PixPaymentView on desktop and mobile so amount entry, focus and quick amounts stay consistent without generating payment QR payloads.
+
+- Deletion paths share requiresMasterPasswordForDeletion using item.printed (including accepted queued items); MasterPasswordConfirmModal returns explicit authorizedByPassword for audit so bypasses never imply password validation.
+
+- Admin password mismatches return HTTP 200 with success=false; reserve HTTP errors for request/session/service failures so master-password distinctness checks do not report runtime failures or authorize invalid credentials.
+
 - Resolve recipe ingredient aliases in getPreselectedFlavorsForProduct for both explicit defaults and description matching, preserving catalog names and recipe pricing without mutating catalog classifications.
 
 - StoreContext reads share a session/tenant-scoped SharedRefresh flight per entity (orders and tables share one key); realtime and post-write invalidations require a trailing read, while focus/poll overlap joins existing reads, so deduplication never drops changes and settled data is not cached.
@@ -32,7 +40,7 @@
 - A mesa has at most one open order (unique partial index); a second device's order is absorbed into the existing one, and orders with items/value are deleted only after allowOrderDelete marks an explicit user action, so sync gaps never erase tables.
 - Order deletions, item removals/quantity reductions and non-terminal table releases are audited by database triggers, so every loss is traceable even when the app path skipped logging.
 - Tables are released only through `release_table(number, order_id)`/`move_order_table`, and DB triggers refuse to free a table whose open order still has content and recolocate items dropped outside `save_order_items`, so stale devices or old app versions can never make tables or items disappear.
-- Tenant users sign in with a private per-tenant auth address stored in tenant_members.login_email, while the real e-mail lives in tenant_members.email/profiles.email and is unique only per tenant; login resolves slug+e-mail via resolve_tenant_login (or resolve_login_any when the e-mail belongs to exactly one tenant and no slug is given), so one e-mail can exist in several tenants.
+- Tenant accounts keep private login_email addresses; slug login uses resolve_tenant_login, while general-login verifies candidates server-side, revokes only local probe sessions and offers only password-authorized stores; browser session installation is gated until the matching account is loaded, preserving tenant isolation.
 - A database trigger refuses to finalize a mesa order with items unless it has a sale or completed_at, and audits every table move, so no tab can leave the tables without passing through payment.
 - Item transfers between tables go only through the transfer_order_items RPC, and move_order_table refuses occupied destinations, so a table is never overwritten and partial/total transfers stay atomic.
 - ESC closes only the topmost layer via the global stack in src/lib/escape-stack.ts (ui dialog/alert/sheet contents register automatically; custom overlays use useEscapeLayer); never add raw window ESC listeners, because parallel listeners close several layers at once.

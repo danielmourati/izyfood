@@ -26,9 +26,10 @@ import { supabase } from '@/integrations/supabase/client';
 import { useAttendantPermissions, PERMISSION_KEYS } from '@/hooks/use-attendant-permissions';
 import BluetoothPrinterSection from '@/components/BluetoothPrinterSection';
 import { OrderItemDetails } from '@/components/OrderItemDetails';
-import { needsAuthToRemoveItem, showsRemoveItemControl, verifyTenantAdminPassword } from '@/lib/order-permissions';
+import { needsAuthToRemoveItem, showsRemoveItemControl, verifyTenantAdminPassword, requiresMasterPasswordForDeletion, UNSENT_DELETION_REASON } from '@/lib/order-permissions';
 import { logAudit } from '@/lib/audit';
 import { allowOrderDelete, allowItemRemoval } from '@/lib/order-merge';
+import { changeUnsentItemQuantity, itemUnitPrice, productForAssembledItemEdit, removeUnsentItem } from '@/lib/assembled-item';
 import { MasterPasswordConfirmModal } from '@/components/MasterPasswordConfirmModal';
 import { TransferItemsModal } from '@/components/TransferItemsModal';
 import { isTableOccupiedError, tableMoveErrorMessage } from '@/lib/transfer-items';
@@ -120,6 +121,8 @@ export function ConsumerOrderModal({
   const [reprintSelectedIds, setReprintSelectedIds] = useState<string[]>([]);
 
   const [selectedMobileProduct, setSelectedMobileProduct] = useState<Product | null>(null);
+  // Assembled items (pizza/calzone) are tracked by their own id: the catalog product does not identify them.
+  const [selectedMobileItemId, setSelectedMobileItemId] = useState<string | null>(null);
   const [printNotice, setPrintNotice] = useState<string | null>(null);
   const [preselectedCustomizeComplements, setPreselectedCustomizeComplements] = useState<SelectedComplement[] | undefined>(undefined);
   const [pizzaModalCategory, setPizzaModalCategory] = useState<ProductCategory | null>(null);
@@ -510,6 +513,7 @@ export function ConsumerOrderModal({
       return;
     }
     setSelectedMobileProduct(prod);
+    setSelectedMobileItemId(null);
     // Search specifically for an UNPRINTED item to increment, so printed items remain separate
     const unprintedIndex = items.findIndex(i => i.productId === prod.id && !i.printed && !i.selectedNotes?.length && !i.selectedComplements?.length);
     let updatedItems: OrderItem[];
@@ -604,6 +608,38 @@ export function ConsumerOrderModal({
     setSelectedMobileProduct(null);
   };
 
+  const footerItem = selectedMobileItemId
+    ? items.find(i => i.id === selectedMobileItemId && !i.printed) ?? null
+    : null;
+
+  const applyFooterItemChange = (updatedItems: OrderItem[]) => {
+    if (!footerItem || updatedItems === items) return;
+    if (!updatedItems.some(i => i.id === footerItem.id)) {
+      if (currentOrder?.id) allowItemRemoval(String(currentOrder.id), footerItem.id);
+      setSelectedMobileItemId(null);
+    }
+    const updatedOrder: Order = {
+      ...currentOrder,
+      items: updatedItems,
+      total: updatedItems.reduce((s, i) => s + i.subtotal, 0),
+    };
+    setCurrentOrder(updatedOrder);
+    onSaveOrder(updatedOrder);
+  };
+
+  const handleFooterItemQuantity = (delta: number) => {
+    if (!footerItem) return;
+    if (isLocked && delta > 0) {
+      toast.error('Mesa fechada. Clique em REABRIR para lançar novos produtos.');
+      return;
+    }
+    applyFooterItemChange(changeUnsentItemQuantity(items, footerItem.id, delta));
+  };
+
+  const handleFooterItemRemove = () => {
+    if (footerItem) applyFooterItemChange(removeUnsentItem(items, footerItem.id));
+  };
+
   // Open customization modal
   const handlePersonalizeProduct = (prod: Product) => {
     if (isLocked) {
@@ -643,7 +679,7 @@ export function ConsumerOrderModal({
 
   // Edit existing item customization
   const handleEditItemCustomization = (item: OrderItem) => {
-    const prod = products.find(p => p.id === item.productId) || {
+    const catalogProd = products.find(p => p.id === item.productId) || {
       id: item.productId,
       name: item.name,
       price: item.price,
@@ -654,6 +690,11 @@ export function ConsumerOrderModal({
       loyaltyEligible: false,
       controlStock: false,
     };
+    const itemCat = categories.find(c => c.id === catalogProd.categoryId);
+    const prod = isPizzaOrCalzoneCategory(itemCat)
+      ? productForAssembledItemEdit(item, catalogProd as Product)
+      : catalogProd;
+    setPreselectedCustomizeComplements(undefined);
     setSelectedProduct(prod as Product);
     setEditingItem(item);
     setCustomizeOpen(true);
@@ -711,6 +752,10 @@ export function ConsumerOrderModal({
         printed: false,
       };
       updatedItems = [...items, newItem];
+      if (isPizzaOrCalzoneCategory(categories.find(c => c.id === selectedProduct.categoryId))) {
+        setSelectedMobileProduct(null);
+        setSelectedMobileItemId(newItem.id);
+      }
     }
 
     const updatedTotal = updatedItems.reduce((s, i) => s + i.subtotal, 0);
@@ -781,6 +826,8 @@ export function ConsumerOrderModal({
       setIsLocked(false);
       setCurrentOrder(updatedOrder);
       onSaveOrder(updatedOrder);
+      setSelectedMobileProduct(null);
+      setSelectedMobileItemId(newItem.id);
       toast.success(`Adicionado: ${payload.assembledProduct.name}`);
       return;
     }
@@ -793,7 +840,7 @@ export function ConsumerOrderModal({
 
   const [pendingRemoveId, setPendingRemoveId] = useState<string | null>(null);
 
-  const doRemoveItem = (id: string, reason?: string) => {
+  const doRemoveItem = (id: string, reason?: string, authorizedByPassword = false) => {
     const removed = items.find(i => i.id === id);
     if (currentOrder?.id) allowItemRemoval(String(currentOrder.id), id);
     const updatedItems = items.filter(i => i.id !== id);
@@ -817,7 +864,7 @@ export function ConsumerOrderModal({
           subtotal: removed.subtotal,
           impresso: Boolean(removed.printed),
           motivo: reason || 'Não informado',
-          autorizado_por_senha_mestra: true,
+          autorizado_por_senha_mestra: authorizedByPassword,
           executado_por: user?.name || user?.email,
         },
       });
@@ -828,6 +875,10 @@ export function ConsumerOrderModal({
   const handleRemoveItem = (id: string) => {
     const item = items.find(i => i.id === id);
     if (!item) return;
+    if (!requiresMasterPasswordForDeletion([item])) {
+      doRemoveItem(id, UNSENT_DELETION_REASON);
+      return;
+    }
     setPendingRemoveId(id);
   };
 
@@ -959,7 +1010,7 @@ export function ConsumerOrderModal({
     setMoreOptionsOpen(false);
   };
 
-  const executeDeleteOrder = async (reason?: string) => {
+  const executeDeleteOrder = async (reason?: string, authorizedByPassword = false) => {
     const mesaNum = currentOrder?.tableNumber || tableNumber;
     const orderId = currentOrder?.id;
 
@@ -983,7 +1034,7 @@ export function ConsumerOrderModal({
           })),
           pagamentos_parciais: currentOrder?.paymentSplits?.length || 0,
           motivo: reason || 'Não informado',
-          autorizado_por_senha_mestra: true,
+          autorizado_por_senha_mestra: authorizedByPassword,
           executado_por: user?.name || user?.email,
         },
       });
@@ -1187,7 +1238,7 @@ export function ConsumerOrderModal({
               </div>
 
               {pizzaModalCategory && pizzaInitialProduct ? (
-                <div className="flex-1 overflow-hidden flex flex-col">
+                <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
                   <PizzaOrderStep
                     category={pizzaModalCategory}
                     products={activeProducts}
@@ -1243,35 +1294,38 @@ export function ConsumerOrderModal({
                   </div>
 
                   {/* Bottom Quantity Control Panel matching Image 3 */}
-                  {selectedMobileProduct ? (
+                  {footerItem || selectedMobileProduct ? (
                     <div className="bg-[#00b050] text-white p-3 rounded-t-xl shadow-2xl border-t border-[#00c85b] font-sans space-y-3 shrink-0 animate-in slide-in-from-bottom duration-200">
                       {/* Green Header Strip */}
                       <div className="flex justify-between items-center text-sm font-extrabold px-1">
                         <div className="flex items-center gap-1.5 truncate">
                           <Check className="h-4 w-4 shrink-0 text-white" />
-                          <span className="truncate">{selectedMobileProduct.name} R$ {fmt(selectedMobileProduct.price)}</span>
+                          <span className="truncate">{footerItem ? `${footerItem.name} R$ ${fmt(itemUnitPrice(footerItem))}` : `${selectedMobileProduct.name} R$ ${fmt(selectedMobileProduct.price)}`}</span>
                         </div>
                         <span className="bg-[#0099ff] text-white text-xs font-black px-2.5 py-1 rounded-md shadow-xs shrink-0">
-                          x{items.find(i => i.productId === selectedMobileProduct.id)?.quantity || 1}
+                          x{footerItem ? footerItem.quantity : items.find(i => i.productId === selectedMobileProduct.id)?.quantity || 1}
                         </span>
                       </div>
 
                       {/* Quantity Controls Row */}
                       <div className="grid grid-cols-4 gap-2">
                         <button
-                          onClick={() => handleAddDirect(selectedMobileProduct)}
+                          onClick={() => footerItem ? handleFooterItemQuantity(1) : handleAddDirect(selectedMobileProduct)}
+                          aria-label="Adicionar uma unidade"
                           className="bg-white hover:bg-slate-100 text-[#3e2b20] font-black h-11 rounded-lg shadow flex items-center justify-center text-base active:scale-95 border border-[#e0dcd3]"
                         >
                           + 1
                         </button>
                         <button
-                          onClick={() => handleDecrementDirect(selectedMobileProduct)}
+                          onClick={() => footerItem ? handleFooterItemQuantity(-1) : handleDecrementDirect(selectedMobileProduct)}
+                          aria-label="Remover uma unidade"
                           className="bg-white hover:bg-slate-100 text-[#3e2b20] font-black h-11 rounded-lg shadow flex items-center justify-center text-base active:scale-95 border border-[#e0dcd3]"
                         >
                           - 1
                         </button>
                         <button
-                          onClick={() => handleRemoveDirect(selectedMobileProduct)}
+                          onClick={() => footerItem ? handleFooterItemRemove() : handleRemoveDirect(selectedMobileProduct)}
+                          aria-label="Excluir item"
                           className="bg-white hover:bg-slate-100 text-red-600 font-black h-11 rounded-lg shadow flex items-center justify-center text-base active:scale-95 border border-[#e0dcd3]"
                         >
                           <Trash2 className="h-5 w-5" />
@@ -1279,7 +1333,7 @@ export function ConsumerOrderModal({
                         <Button
                           type="button"
                           variant="outline"
-                          onClick={handleCustomizeSelectedMobileProduct}
+                          onClick={() => footerItem ? handleEditItemCustomization(footerItem) : handleCustomizeSelectedMobileProduct()}
                           aria-label="Selecionar observações e adicionais"
                           title="Selecionar observações e adicionais"
                           className="w-full bg-white hover:bg-slate-100 text-[#3e2b20] font-black h-11 rounded-lg shadow flex items-center justify-center text-base active:scale-95 border border-[#e0dcd3]"
@@ -1294,6 +1348,7 @@ export function ConsumerOrderModal({
                           variant="outline"
                           onClick={() => {
                             setSelectedMobileProduct(null);
+                            setSelectedMobileItemId(null);
                             setMobileStep('categories');
                           }}
                           className="flex-1 h-11 text-xs font-black bg-white hover:bg-slate-100 text-[#4a3b32] border border-[#e0dcd3] flex items-center justify-center gap-2 rounded-lg shadow-sm"
@@ -1709,14 +1764,15 @@ export function ConsumerOrderModal({
             item_nome: items.find(i => i.id === pendingRemoveId)?.name,
           }}
           confirmButtonLabel="Confirmar Exclusão do Item"
-          onAuthorized={({ reason }) => {
-            if (pendingRemoveId) doRemoveItem(pendingRemoveId, reason);
+          onAuthorized={({ reason, authorizedByPassword }) => {
+            if (pendingRemoveId) doRemoveItem(pendingRemoveId, reason, authorizedByPassword);
             setPendingRemoveId(null);
           }}
         />
 
         <MasterPasswordConfirmModal
           open={deleteConfirmOpen}
+          authorizationRequired={requiresMasterPasswordForDeletion(items)}
           onClose={() => setDeleteConfirmOpen(false)}
           title={`Excluir Pedido #${shortOrderId}`}
           description="Tem certeza que deseja excluir este pedido? Informe a Senha Mestra para liberar a comanda/mesa e registrar a operação nos logs de auditoria."
@@ -1729,8 +1785,8 @@ export function ConsumerOrderModal({
             quantidade_itens: items.length,
           }}
           confirmButtonLabel="Sim, Excluir Pedido"
-          onAuthorized={async ({ reason }) => {
-            await executeDeleteOrder(reason);
+          onAuthorized={async ({ reason, authorizedByPassword }) => {
+            await executeDeleteOrder(reason, authorizedByPassword);
           }}
         />
       </>
@@ -2159,7 +2215,7 @@ export function ConsumerOrderModal({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="flex-1 overflow-hidden flex flex-col">
+            <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
               <PizzaOrderStep
                 category={pizzaModalCategory}
                 products={activeProducts}
@@ -2415,14 +2471,15 @@ export function ConsumerOrderModal({
           item_nome: items.find(i => i.id === pendingRemoveId)?.name,
         }}
         confirmButtonLabel="Confirmar Exclusão do Item"
-        onAuthorized={({ reason }) => {
-          if (pendingRemoveId) doRemoveItem(pendingRemoveId, reason);
+        onAuthorized={({ reason, authorizedByPassword }) => {
+          if (pendingRemoveId) doRemoveItem(pendingRemoveId, reason, authorizedByPassword);
           setPendingRemoveId(null);
         }}
       />
 
       <MasterPasswordConfirmModal
         open={deleteConfirmOpen}
+        authorizationRequired={requiresMasterPasswordForDeletion(items)}
         onClose={() => setDeleteConfirmOpen(false)}
         title={`Excluir Pedido #${shortOrderId}`}
         description="Tem certeza que deseja excluir este pedido? Informe a Senha Mestra para liberar a comanda/mesa e registrar a operação nos logs de auditoria."
@@ -2435,8 +2492,8 @@ export function ConsumerOrderModal({
           quantidade_itens: items.length,
         }}
         confirmButtonLabel="Sim, Excluir Pedido"
-        onAuthorized={async ({ reason }) => {
-          await executeDeleteOrder(reason);
+        onAuthorized={async ({ reason, authorizedByPassword }) => {
+          await executeDeleteOrder(reason, authorizedByPassword);
         }}
       />
 

@@ -9,6 +9,7 @@ const mock = vi.hoisted(() => ({
   handlers: {} as Record<string, (payload?: any) => void>,
   queries: [] as { table: string; filters: Record<string, unknown> }[],
   read: null as null | ((table: string, count: number) => Promise<unknown[]>),
+  channels: new Map<string, any>(),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mock.user }) }));
 vi.mock('@/integrations/supabase/client', () => ({ supabase: {
@@ -23,14 +24,21 @@ vi.mock('@/integrations/supabase/client', () => ({ supabase: {
     };
     return builder;
   },
-  channel: () => {
+  channel: (name: string) => {
+    // Realtime returns the existing channel until asynchronous removal finishes.
+    const existing = mock.channels.get(name);
+    if (existing) return existing;
+    let subscribed = false;
     const channel = {
+      topic: `realtime:${name}`,
       on: (_event: string, filter: { table?: string; event?: string }, handler: (payload?: any) => void) => {
+        if (_event === 'postgres_changes' && subscribed) throw new Error('cannot add postgres_changes callbacks after subscribe()');
         if (filter.table || filter.event) mock.handlers[filter.table || filter.event || ''] = handler;
         return channel;
       },
-      subscribe: () => channel,
+      subscribe: () => { subscribed = true; return channel; },
     };
+    mock.channels.set(name, channel);
     return channel;
   },
   removeChannel: vi.fn(),
@@ -49,10 +57,31 @@ beforeEach(() => {
   localStorage.clear();
   mock.user = { id: 'user-a', tenantId: 'tenant-a', tenantSlug: 'test' };
   mock.counts = {}; mock.handlers = {}; mock.read = null; mock.queries = [];
+  mock.channels.clear();
 });
 afterEach(cleanup);
 
 describe('StoreProvider shared reads', () => {
+  it('creates distinct database channels when remounted before old removal completes', async () => {
+    const first = render(<StoreProvider><Probe /></StoreProvider>);
+    await waitFor(() => expect(store.loading).toBe(false));
+    first.unmount();
+    render(<StoreProvider><Probe /></StoreProvider>);
+    await waitFor(() => expect(store.loading).toBe(false));
+    const names = [...mock.channels.keys()].filter(name => name.startsWith('store-tenant-db-tenant-a-'));
+    expect(names).toHaveLength(2);
+    expect(names[0]).not.toBe(names[1]);
+    act(() => { mock.handlers.products({ eventType: 'UPDATE', new: { id: 'p1', tenant_id: 'tenant-a', name: 'Pastel', price: 15, stock: 0, type: 'unit', unit: 'un' } }); });
+    expect(store.products.find(p => p.id === 'p1')?.price).toBe(15);
+    expect([...mock.channels.keys()].filter(name => name.startsWith('store-tenant-broadcast-'))).toEqual(['store-tenant-broadcast-tenant-a']);
+  });
+
+  it('survives StrictMode effect replay with a subscribed channel still cached', async () => {
+    render(<React.StrictMode><StoreProvider><Probe /></StoreProvider></React.StrictMode>);
+    await waitFor(() => expect(store.loading).toBe(false));
+    expect([...mock.channels.keys()].filter(name => name.startsWith('store-tenant-db-tenant-a-'))).toHaveLength(2);
+  });
+
   it('shares full refresh overlap and combines order/table events into one fresh pair', async () => {
     const pending = gate();
     mock.read = async (table, count) => table === 'orders'

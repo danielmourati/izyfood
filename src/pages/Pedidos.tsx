@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { useOrderHistory, ORDER_HISTORY_PAGE_SIZE } from '@/hooks/use-order-history';
 import { brazilToday } from '@/lib/query-pages';
 import { MasterPasswordConfirmModal } from '@/components/MasterPasswordConfirmModal';
+import { requiresMasterPasswordForDeletion } from '@/lib/order-permissions';
 import { logAudit } from '@/lib/audit';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
@@ -36,7 +37,7 @@ const Pedidos = () => {
   const filtered = filter === 'all' ? nonEmpty : nonEmpty.filter(o => o.status === filter);
   const sorted = [...filtered].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-  const executeCancelOrder = async (target: Order, reason?: string) => {
+  const executeCancelOrder = async (target: Order, reason?: string, authorizedByPassword = false) => {
     setOrders(prev => prev.map(o => o.id === target.id ? { ...o, status: 'cancelado' } : o));
     try {
       await supabase.from('orders').update({ status: 'cancelado' }).eq('id', target.id);
@@ -63,7 +64,7 @@ const Pedidos = () => {
           impresso: Boolean(i.printed),
         })),
         motivo: reason || 'Cancelado na tela de Pedidos',
-        autorizado_por_senha_mestra: true,
+        autorizado_por_senha_mestra: authorizedByPassword,
         executado_por: user?.name || user?.email,
       },
     });
@@ -135,6 +136,7 @@ const Pedidos = () => {
 
       <MasterPasswordConfirmModal
         open={!!pendingCancelOrder}
+        authorizationRequired={requiresMasterPasswordForDeletion(pendingCancelOrder?.items || [])}
         onClose={() => setPendingCancelOrder(null)}
         title={`Cancelar Pedido #${pendingCancelOrder?.id.slice(0, 6) || ''}`}
         description="Informe a Senha Mestra do estabelecimento para confirmar o cancelamento deste pedido. A operação será gravada nos logs de auditoria."
@@ -147,9 +149,9 @@ const Pedidos = () => {
           quantidade_itens: pendingCancelOrder?.items.length,
         }}
         confirmButtonLabel="Confirmar Cancelamento"
-        onAuthorized={async ({ reason }) => {
+        onAuthorized={async ({ reason, authorizedByPassword }) => {
           if (pendingCancelOrder) {
-            await executeCancelOrder(pendingCancelOrder, reason);
+            await executeCancelOrder(pendingCancelOrder, reason, authorizedByPassword);
           }
           setPendingCancelOrder(null);
         }}

@@ -15,31 +15,48 @@ const Login = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [stores, setStores] = useState<{ id: string; name: string; slug: string }[]>([]);
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
   const { login } = useAuth();
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitLogin = async (selectedStore?: string) => {
     if (isLoading) return;
     setError('');
     setIsLoading(true);
     try {
-      const result = await login(email, password, slug);
+      const result = await login(email, password, slug, selectedStore);
+      if (result.stores?.length) {
+        setStores(result.stores);
+        setIsLoading(false);
+        return;
+      }
       if (!result.success) {
+        setStores([]);
+        setPassword('');
         setError(result.error || 'Credenciais inválidas. Verifique seu e-mail e senha.');
         setIsLoading(false);
         return;
       }
+      setPassword('');
+      setStores([]);
       if (result.role === 'superadmin') {
         navigate('/superadmin', { replace: true });
       } else if (result.tenantSlug) {
         navigate(`/${result.tenantSlug}`, { replace: true });
       }
     } catch (err: unknown) {
+      setPassword('');
+      setStores([]);
       setError(formatAuthError(err));
       setIsLoading(false);
     }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (stores.length) return;
+    void submitLogin();
   };
 
   const pageTitle = 'Entrar — Degust | Sistema de Gestão para Restaurantes';
@@ -81,7 +98,8 @@ const Login = () => {
                 autoComplete="email"
                 placeholder="seu@email.com"
                 value={email}
-                onChange={(event) => setEmail(event.target.value)}
+                onChange={(event) => { setEmail(event.target.value); setStores([]); setPassword(''); setError(''); }}
+                disabled={isLoading}
                 className="h-12 rounded-xl bg-background/70 px-4"
                 required
               />
@@ -98,7 +116,8 @@ const Login = () => {
                   autoComplete="current-password"
                   placeholder="••••••••"
                   value={password}
-                  onChange={(event) => setPassword(event.target.value)}
+                  onChange={(event) => { setPassword(event.target.value); setStores([]); setError(''); }}
+                  disabled={isLoading}
                   className="h-12 rounded-xl bg-background/70 px-4 pr-12"
                   required
                 />
@@ -122,9 +141,24 @@ const Login = () => {
               </div>
             )}
 
-            <Button type="submit" size="lg" className="h-12 w-full rounded-xl text-base font-bold shadow-warm" disabled={isLoading}>
-              {isLoading ? 'Entrando...' : 'Entrar'}
-            </Button>
+            {stores.length > 0 ? (
+              <section aria-label="Escolher loja" className="space-y-3">
+                <p className="text-sm font-semibold">Sua senha permite acessar mais de uma loja. Escolha onde entrar:</p>
+                {stores.map(store => (
+                  <Button key={store.id} type="button" variant="outline" className="h-auto min-h-12 w-full whitespace-normal py-3" disabled={isLoading} onClick={() => void submitLogin(store.id)}>
+                    {store.name}
+                  </Button>
+                ))}
+                <Button type="button" variant="ghost" className="w-full" disabled={isLoading} onClick={() => { setStores([]); setPassword(''); setError(''); }}>
+                  Voltar ao login
+                </Button>
+                {isLoading && <p role="status" className="text-center text-sm">Entrando...</p>}
+              </section>
+            ) : (
+              <Button type="submit" size="lg" className="h-12 w-full rounded-xl text-base font-bold shadow-warm" disabled={isLoading}>
+                {isLoading ? 'Entrando...' : 'Entrar'}
+              </Button>
+            )}
           </form>
 
           <footer className="mt-9 border-t border-border/70 pt-5 text-center text-xs text-muted-foreground">

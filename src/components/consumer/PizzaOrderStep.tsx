@@ -178,6 +178,7 @@ export function PizzaOrderStep({
   }, [initialProduct, availableSizes]);
 
   const [flavorCount, setFlavorCount] = useState<number>(() => flavorCountOptions[0] ?? 1);
+  const [step, setStep] = useState<'configure' | 'flavors'>('configure');
   const [selectedFlavorIds, setSelectedFlavorIds] = useState<string[]>(() =>
     initialProduct && isProductPizzaFlavor(initialProduct) ? [initialProduct.id] : [],
   );
@@ -191,6 +192,7 @@ export function PizzaOrderStep({
   // Reset state when initialProduct changes
   useEffect(() => {
     const firstSize = availableSizes[0];
+    setStep('configure');
     setSelectedSizeId(firstSize?.id || 'G');
     const initialCounts = getAllowedFlavorCountsForItem(initialProduct, firstSize);
     setFlavorCount(initialCounts[0] ?? 1);
@@ -434,7 +436,7 @@ export function PizzaOrderStep({
   const showFlavorCountSelector = !isSingleFlavorOnly && flavorCountOptions.length > 0 && !(flavorCountOptions.length === 1 && flavorCountOptions[0] === 1);
 
   return (
-    <div className="flex flex-col h-full bg-background text-foreground overflow-hidden">
+    <div className="flex flex-col h-full min-h-0 bg-background text-foreground overflow-hidden">
       {/* Item Header when a specific product is selected (both single-flavor & multi-flavor/combo) */}
       {initialProduct && (
         <div className="bg-muted/40 px-4 py-3 border-b border-border flex items-center justify-between gap-3 shrink-0">
@@ -478,7 +480,8 @@ export function PizzaOrderStep({
       )}
 
       {/* Top configuration header: Tamanho + (se 2+ sabores) Quantos sabores? */}
-      <div className="p-3 sm:p-4 bg-card border-b border-border space-y-3 shrink-0 shadow-xs">
+      {(isSingleFlavorOnly || step === 'configure') && (
+      <div className={`p-3 sm:p-4 bg-card border-b border-border space-y-3 shadow-xs ${isSingleFlavorOnly ? 'shrink-0' : 'flex-1 min-h-0 overflow-y-auto'}`}>
         {/* Etapa 1: Tamanho */}
         <div>
           <span className="block text-xs font-extrabold uppercase tracking-wider text-muted-foreground mb-1.5">
@@ -555,17 +558,27 @@ export function PizzaOrderStep({
             </div>
             {flavorCount >= 2 && (
               <p className="text-xs text-muted-foreground mt-1.5">
-                Marque <strong>{flavorCount} sabores</strong> abaixo ({selectedFlavorEntries.length} de {flavorCount}{' '}
-                {selectedFlavorEntries.length === 1 ? 'selecionado' : 'selecionados'}) · Preço pelo maior valor.
+                Escolha <strong>{flavorCount} sabores</strong> na próxima etapa · Preço pelo maior valor.
               </p>
             )}
           </div>
         )}
       </div>
+      )}
+
+      {!isSingleFlavorOnly && step === 'flavors' && (
+        <div className="px-3 py-2 bg-card border-b border-border shrink-0">
+          <h3 className="text-sm font-bold">Escolher sabores</h3>
+          <p className="text-xs text-muted-foreground">
+            {selectedSize?.name} · {flavorCount} {flavorCount === 1 ? 'sabor' : 'sabores'}
+            {flavorCount >= 2 && ` · ${selectedFlavorEntries.length} de ${flavorCount} selecionados · Preço pelo maior valor`}
+          </p>
+        </div>
+      )}
 
       {/* Corpo principal: Sabor único -> Bordas, Observações e Complementos | 2+ sabores -> Lista de Sabores */}
       {isSingleFlavorOnly ? (
-        <div className="flex-1 overflow-y-auto bg-background p-3 space-y-3">
+        <div className="flex-1 min-h-0 overflow-y-auto bg-background p-3 space-y-3">
           <Accordion type="multiple" defaultValue={['notes', 'free-borders', 'paid-borders', 'free', 'paid']} className="space-y-2">
             {availableNotes.length > 0 && (
               <AccordionItem value="notes" className="border border-border rounded bg-card px-3">
@@ -783,8 +796,8 @@ export function PizzaOrderStep({
             )}
           </Accordion>
         </div>
-      ) : (
-        <div className="flex-1 overflow-y-auto divide-y divide-border bg-card">
+      ) : step === 'flavors' ? (
+        <div aria-label="Lista de sabores" role="region" className="flex-1 min-h-0 overflow-y-auto divide-y divide-border bg-card">
           {flavorsForSize.length === 0 ? (
             <div className="p-8 text-center text-sm text-muted-foreground italic">
               Nenhum sabor disponível para este tamanho.
@@ -837,6 +850,7 @@ export function PizzaOrderStep({
                     checked={isChecked}
                     disabled={isDisabled}
                     aria-label={product.name}
+                    onClick={event => event.stopPropagation()}
                     onCheckedChange={() => {
                       if (!isDisabled) toggleMultiFlavor(product.id);
                     }}
@@ -867,20 +881,29 @@ export function PizzaOrderStep({
             })
           )}
         </div>
-      )}
+      ) : null}
 
       {/* Footer action bar */}
       <div className="p-3 bg-card border-t border-border flex items-center justify-between gap-2 shrink-0">
         <Button
           type="button"
           variant="outline"
-          onClick={onBack}
+          onClick={() => !isSingleFlavorOnly && step === 'flavors' ? setStep('configure') : onBack()}
           className="h-11 px-4 text-xs font-bold flex items-center gap-1.5"
         >
           <ChevronLeft className="h-4 w-4" /> VOLTAR
         </Button>
 
-        {isSingleFlavorOnly ? (
+        {!isSingleFlavorOnly && step === 'configure' ? (
+          <Button
+            type="button"
+            disabled={!selectedSize}
+            onClick={() => setStep('flavors')}
+            className="flex-1 sm:flex-initial h-11 px-5 text-xs sm:text-sm font-extrabold"
+          >
+            PRÓXIMO: SABORES
+          </Button>
+        ) : isSingleFlavorOnly ? (
           <Button
             type="button"
             onClick={handleConfirmSingleFlavor}

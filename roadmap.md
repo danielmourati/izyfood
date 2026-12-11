@@ -1,5 +1,20 @@
 # Roadmap
 
+- [x] Logo: compressão automática proporcional e transparente (até 1024 px/512 KB; origem até 20 MB), confirmação do salvamento e feedback junto ao campo sem toast. 7 testes aprovados; anexo enviado e lido comprimido (~48 KB), imagem >5 MB reduzida (~406 KB), falha simulada permite tentar novamente. Atualização do logo simulada na tela para preservar a identidade atual; arquivos temporários removidos. Falha original não reproduzida no armazenamento real; políticas mantidas.
+
+- [x] Separar configuração e lista de sabores da pizza no fluxo compartilhado de Mesas/Balcão e Localizar Produto; retorno preserva escolhas, lista com rolagem e rodapé acessível. 30 testes aprovados; celular de 390×600 e computador conferidos na Pizzaria Oasis sem concluir pedidos; compilação sem erros.
+
+- [x] Corrigir colisão de canais ao reconectar Produtos; nomes únicos por assinatura também no diagnóstico e no servidor de impressão, mantendo os tópicos compartilhados. 17 testes aprovados e compilação sem erros; reconexão real, navegação e recarga conferidas com sessão da Pizzaria Oasis, sem alterar dados.
+
+- [x] Corrigir login geral com identificação pela senha e escolha apenas entre lojas autorizadas; função general-login implantada, contas e senhas preservadas, login específico mantido.
+- [x] Validar 19 testes das regras de acesso e escolha, função com Deno check, rejeição real de credenciais inexistentes e campos inválidos; escolha e cancelamento desktop/mobile conferidos com respostas simuladas, sem criar contas ou alterar senhas.
+- [ ] Conferir entrada real das contas Oasis e Super Admin no endereço publicado — depende da publicação da tela e do proprietário informar a senha diretamente no sistema; nenhuma senha da imagem foi usada.
+
+- [x] Substituir QR Code do checkout PIX por campo focado e destacado e atalhos de valores no desktop/mobile; 10 testes aprovados, conferência autenticada de foco e soma, PIX parcial salvo e relido ao reabrir, nenhuma requisição de QR Code. Dois pedidos de teste excluídos sem impressão ou venda.
+
+- [x] Aplicar Senha Mestra somente à exclusão de itens enviados ou pedidos com itens enviados; preservar exceção de senha não configurada e registrar autorização real na auditoria.
+- [x] Validar 255 testes; conferir na sessão atual remoção de item novo persistida, reabertura e proteção do item enviado. Pedido de teste limpo sem impressão; auditoria confirmou ausência de autorização por senha na exclusão do item novo.
+
 - [x] Corrigir erro React ao abrir histórico de cobranças com forma de pagamento estruturada pelo Mercado Pago; erro reproduzido e 6 testes aprovados, sem alterar pagamentos. Conferência autenticada indisponível: não há conta correspondente ao solicitante.
 
 - [x] Investigar itens impressos ausentes no Zezinho; proteger lançamentos com pendências duráveis por loja, confirmação por revisão, atualização sem sobrescrever itens locais e salvamento antes da impressão. Comparação das comandas disponíveis com mesas abertas não encontrou itens ausentes.
@@ -54,3 +69,7 @@
 - [x] Carregar vendas e históricos por período com paginação; totais percorrem todas as páginas e fechamento relê todo o turno; índices aplicados e uso confirmado.
 - [x] Testar recargas seletivas, históricos e lançamentos pendentes: 39 testes aprovados, compilação sem erros.
 - [ ] Conferir atualização entre aparelhos reais e históricos com login — sessão automática não encontra conta do solicitante; aguarda login na prévia.
+
+## Filial Pastelão Sousa
+- [x] Loja `/pastelao-sousa-filial` criada com cardápio, 80 mesas, logo próprio e PRO mensal por 30 dias.
+- [x] Criar a administradora Ana Kelly (araujioana@gmail.com) na filial pela sessão de Super Admin; vínculo independente confirmado e credenciais provisórias aceitas no login, sem alterar o acesso da matriz.
