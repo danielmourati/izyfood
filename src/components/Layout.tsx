@@ -5,6 +5,7 @@ import { AppSidebar } from '@/components/AppSidebar';
 import { BackButton } from '@/components/BackButton';
 import { TrialBanner } from '@/components/TrialBanner';
 import { HeaderClock } from '@/components/HeaderClock';
+import { TenantUnitBadge } from '@/components/TenantUnitBadge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useAuth } from '@/contexts/AuthContext';
 import PrintHostRunner from '@/components/PrintHostRunner';
@@ -32,12 +33,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <TooltipContent>Abrir/fechar menu</TooltipContent>
             </Tooltip>
             <BackButton className="ml-1" />
-            <HeaderClock className="ml-auto" />
+            <TenantUnitBadge compact className="min-w-0 truncate" />
+            <HeaderClock className="ml-auto shrink-0" />
           </header>
           {/* Desktop slim back bar (hidden on home & pdv to preserve their fullscreen layout) */}
           {showDesktopBar && (
             <div className="hidden md:flex items-center h-10 border-b bg-card px-4 shrink-0 gap-3">
               <BackButton />
+              <TenantUnitBadge compact />
               <HeaderClock className="ml-auto" />
             </div>
           )}

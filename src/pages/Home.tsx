@@ -11,6 +11,7 @@ import {
   Utensils, Store, Bike, ShoppingBag, ClipboardList, DollarSign,
   Package, Boxes, Users, BarChart3, Settings, Lock, Unlock, ChevronRight,
 } from 'lucide-react';
+import { TenantUnitBadge } from '@/components/TenantUnitBadge';
 
 type SectionColor = 'vendas' | 'cadastros' | 'gestao';
 
@@ -138,6 +139,9 @@ const Home: React.FC = () => {
     <div className="h-full overflow-y-auto p-4 sm:p-6 pb-24 max-w-6xl mx-auto">
       {/* Saudação */}
       <header className="mb-5">
+        <div className="mb-2">
+          <TenantUnitBadge />
+        </div>
         <h1 className="text-2xl sm:text-3xl font-heading font-bold text-foreground leading-tight">
           Seja bem-vindo(a) de volta, <span className="text-primary">{firstName}</span>!
         </h1>

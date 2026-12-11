@@ -20,6 +20,12 @@ import { useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenantNavigate } from '@/hooks/use-tenant-navigate';
 import { cn } from '@/lib/utils';
+import {
+  type TenantUnitType,
+  fetchTenantUnitType,
+  getTenantUnitLabel,
+  normalizeTenantUnitType,
+} from '@/lib/tenant-unit';
 
 import type { AttendantPermissions } from '@/hooks/use-attendant-permissions';
 
@@ -55,6 +61,7 @@ export function AppSidebar() {
   const navigate = useTenantNavigate();
   const [tenantLogo, setTenantLogo] = useState<string | null>(null);
   const [tenantName, setTenantName] = useState<string>('');
+  const [tenantUnitType, setTenantUnitType] = useState<TenantUnitType | null>(user?.tenantUnitType ?? null);
 
   const slug = user?.tenantSlug || '';
   const initials = user?.name ? user.name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2) : '?';
@@ -68,6 +75,9 @@ export function AppSidebar() {
         setTenantName(data.name);
       }
     });
+    fetchTenantUnitType(tenantId, user.tenantSlug).then(ut => {
+      if (ut) setTenantUnitType(ut);
+    });
 
     const channel = supabase
       .channel(`sidebar-tenant-${tenantId}-${Math.random().toString(36).slice(2)}`)
@@ -79,6 +89,18 @@ export function AppSidebar() {
       }, (payload: any) => {
         if (payload.new?.name !== undefined) setTenantName(payload.new.name);
         if (payload.new?.logo !== undefined) setTenantLogo(payload.new.logo);
+        if (payload.new?.unit_type !== undefined) setTenantUnitType(normalizeTenantUnitType(payload.new.unit_type));
+      })
+      .on('postgres_changes', {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'store_settings',
+        filter: `tenant_id=eq.${tenantId}`,
+      }, (payload: any) => {
+        const ps = payload.new?.print_settings;
+        if (ps && typeof ps === 'object' && 'unit_type' in ps) {
+          setTenantUnitType(normalizeTenantUnitType(ps.unit_type));
+        }
       })
       .subscribe();
 
@@ -115,7 +137,20 @@ export function AppSidebar() {
                 )}
                 <div className="min-w-0 pr-1">
                   <p className="font-bold text-foreground text-sm leading-tight truncate">{tenantName || 'Minha Loja'}</p>
-                  <p className="text-[10px] text-muted-foreground truncate">Sistema PDV</p>
+                  {tenantUnitType ? (
+                    <span
+                      className={cn(
+                        'inline-block mt-0.5 rounded-full px-1.5 py-0 text-[10px] font-bold uppercase tracking-wide',
+                        tenantUnitType === 'filial'
+                          ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                          : 'bg-primary/15 text-primary',
+                      )}
+                    >
+                      {getTenantUnitLabel(tenantUnitType)}
+                    </span>
+                  ) : (
+                    <p className="text-[10px] text-muted-foreground truncate">Sistema PDV</p>
+                  )}
                 </div>
               </div>
               <Tooltip>

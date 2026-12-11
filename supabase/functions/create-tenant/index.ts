@@ -52,7 +52,7 @@ serve(async (req) => {
       });
     }
 
-    const { name, slug: requestedSlug, admin_email, admin_password, admin_name, business_types } = await req.json();
+    const { name, slug: requestedSlug, admin_email, admin_password, admin_name, business_types, unit_type } = await req.json();
 
     if (!name || !requestedSlug || !admin_email || !admin_password || !admin_name) {
       return new Response(JSON.stringify({ error: "Campos obrigatórios: name, slug, admin_email, admin_password, admin_name" }), {
@@ -100,13 +100,21 @@ serve(async (req) => {
     if (Array.isArray(business_types)) {
       insertPayload.business_types = business_types;
     }
+    if (unit_type === 'matriz' || unit_type === 'filial') {
+      insertPayload.unit_type = unit_type;
+    }
     let { data: tenant, error: tenantError } = await supabase
       .from("tenants")
       .insert(insertPayload)
       .select()
       .single();
 
-    if (tenantError && (tenantError.message?.includes('business_types') || (tenantError as any).code === '42703')) {
+    if (
+      tenantError &&
+      (tenantError.message?.includes('business_types') ||
+        tenantError.message?.includes('unit_type') ||
+        (tenantError as any).code === '42703')
+    ) {
       const fallback = await supabase
         .from("tenants")
         .insert({ name, slug })

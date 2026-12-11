@@ -17,6 +17,13 @@ import {
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { SuperAdminUsersTab } from '@/components/SuperAdminUsersTab';
+import {
+  type TenantUnitType,
+  normalizeTenantUnitType,
+  getTenantUnitLabel,
+  loadLocalTenantUnitType,
+  saveLocalTenantUnitType,
+} from '@/lib/tenant-unit';
 
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const RESERVED_SLUGS = new Set(['login', 'superadmin', 'admin', 'api', 'auth', 'loja-padrao', 'pdv', 'home']);
@@ -98,6 +105,7 @@ export interface Tenant {
   logo: string | null;
   login_icon: string | null;
   business_types?: string[];
+  unit_type?: TenantUnitType | null;
   ownerName?: string;
   ownerEmail?: string;
   ownerPhone?: string;
@@ -385,7 +393,17 @@ function TenantsTab({
                             </div>
                           )}
                           <div>
-                            <p className="font-semibold text-foreground leading-tight">{t.name}</p>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="font-semibold text-foreground leading-tight">{t.name}</p>
+                              {t.unit_type && (
+                                <Badge
+                                  variant={t.unit_type === 'matriz' ? 'default' : 'secondary'}
+                                  className="text-[10px] px-1.5 py-0 h-4 font-semibold"
+                                >
+                                  {getTenantUnitLabel(t.unit_type)}
+                                </Badge>
+                              )}
+                            </div>
                             <a
                               href={`/${t.slug}`}
                               target="_blank"
@@ -652,6 +670,7 @@ function EditTenantDialog({
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [businessTypes, setBusinessTypes] = useState<string[]>([]);
+  const [unitType, setUnitType] = useState<TenantUnitType | null>(null);
 
   // Owner fields
   const [ownerName, setOwnerName] = useState('');
@@ -682,6 +701,9 @@ function EditTenantDialog({
         ? tenant.business_types
         : localBT;
       setBusinessTypes(initialBT);
+      const localUT = loadLocalTenantUnitType(tenant.id, tenant.slug);
+      const initialUT = tenant.unit_type || localUT || null;
+      setUnitType(initialUT);
       setOwnerName(tenant.ownerName && tenant.ownerName !== '—' ? tenant.ownerName : '');
       setOwnerEmail(tenant.ownerEmail && tenant.ownerEmail !== '—' ? tenant.ownerEmail : '');
       setOwnerPhone(tenant.ownerPhone || '');
@@ -706,6 +728,7 @@ function EditTenantDialog({
           let foundName = '';
           let foundEmail = '';
           let foundBT: string[] | null = null;
+          let foundUT: TenantUnitType | null = null;
 
           (auditLogs || []).forEach((a: any) => {
             const d = a.details || {};
@@ -716,12 +739,15 @@ function EditTenantDialog({
             if (d.owner_email && !foundEmail) foundEmail = d.owner_email;
             if (d.admin_email && !foundEmail) foundEmail = d.admin_email;
             if (d.business_types && Array.isArray(d.business_types) && !foundBT) foundBT = d.business_types;
+            const ut = normalizeTenantUnitType(d.unit_type);
+            if (ut && !foundUT) foundUT = ut;
           });
 
           if (foundPass) setInitialPassword(foundPass);
           if (foundName && !tenant.ownerName) setOwnerName(foundName);
           if (foundEmail && !tenant.ownerEmail) setOwnerEmail(foundEmail);
           if (foundBT && initialBT.length === 0) setBusinessTypes(foundBT);
+          if (foundUT && !initialUT) setUnitType(foundUT);
 
           // Find admin user ID if not present
           if (!tenant.ownerUserId) {
@@ -774,10 +800,12 @@ function EditTenantDialog({
   const initialBT = Array.isArray(tenant?.business_types) && tenant.business_types.length > 0
     ? tenant.business_types
     : loadLocalTenantBusinessTypes(tenant?.id, tenant?.slug);
+  const initialUT = tenant?.unit_type || loadLocalTenantUnitType(tenant?.id, tenant?.slug) || null;
 
   const hasStoreChanges = !!tenant && (
     name !== tenant.name ||
     slug !== tenant.slug ||
+    unitType !== initialUT ||
     JSON.stringify([...businessTypes].sort()) !== JSON.stringify([...initialBT].sort())
   );
 
@@ -803,18 +831,20 @@ function EditTenantDialog({
           name,
           slug,
           business_types: businessTypes,
+          unit_type: unitType,
         } as never).eq('id', tenant.id);
 
         if (error) {
-          if (!error.message.includes('business_types')) throw error;
+          if (!error.message.includes('business_types') && !error.message.includes('unit_type')) throw error;
           const { error: fallbackErr } = await supabase.from('tenants')
             .update({ name, slug }).eq('id', tenant.id);
           if (fallbackErr) throw fallbackErr;
         }
       }
 
-      // Salva business_types em storage local e store_settings
+      // Salva business_types e unit_type em storage local e store_settings
       saveLocalTenantBusinessTypes(tenant.id, slug, businessTypes);
+      saveLocalTenantUnitType(tenant.id, slug, unitType);
 
       try {
         const { data: st } = await supabase
@@ -829,10 +859,21 @@ function EditTenantDialog({
               ? { ...st.print_settings }
               : {};
           ps.business_types = businessTypes;
+          ps.unit_type = unitType ?? null;
           await supabase.from('store_settings').update({ print_settings: ps }).eq('id', st.id);
+        } else {
+          await supabase.from('store_settings').insert({
+            tenant_id: tenant.id,
+            table_count: 20,
+            service_fee_percentage: 0,
+            print_settings: {
+              business_types: businessTypes,
+              unit_type: unitType ?? null,
+            } as any,
+          });
         }
       } catch (e) {
-        console.warn('Aviso: falha ao salvar business_types em store_settings:', e);
+        console.warn('Aviso: falha ao salvar metadados do tenant em store_settings:', e);
       }
 
       try {
@@ -845,6 +886,7 @@ function EditTenantDialog({
             new_slug: slug,
             tenant_name: name,
             business_types: businessTypes,
+            unit_type: unitType,
           } as any,
         });
       } catch (e) {
@@ -1050,6 +1092,41 @@ return (
               >
                 Abrir Loja <ExternalLink className="h-3 w-3" />
               </a>
+            </div>
+          </div>
+
+          {/* Tipo de Unidade (Matriz / Filial) */}
+          <div className="space-y-2 pt-1">
+            <Label className="text-xs font-semibold uppercase text-muted-foreground tracking-wider">
+              Tipo de Unidade
+            </Label>
+            <div className="grid grid-cols-2 gap-2">
+              {([
+                { value: 'matriz' as const, label: 'Matriz', desc: 'Unidade principal' },
+                { value: 'filial' as const, label: 'Filial', desc: 'Unidade secundária' },
+              ]).map((opt) => {
+                const checked = unitType === opt.value;
+                return (
+                  <label
+                    key={opt.value}
+                    className={`flex items-center gap-2.5 p-2.5 rounded-lg border text-xs cursor-pointer select-none transition-all ${checked
+                        ? 'border-primary bg-primary/10 text-primary font-semibold'
+                        : 'border-border/60 hover:bg-muted/50 text-foreground'
+                      }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => setUnitType(prev => (prev === opt.value ? null : opt.value))}
+                      className="h-3.5 w-3.5 rounded border-input text-primary focus:ring-primary"
+                    />
+                    <div className="leading-tight">
+                      <span className="block">{opt.label}</span>
+                      <span className="text-[10px] text-muted-foreground font-normal">{opt.desc}</span>
+                    </div>
+                  </label>
+                );
+              })}
             </div>
           </div>
 
@@ -1303,6 +1380,7 @@ function CreateTab({ onCreated }: { onCreated: () => void }) {
     name: '', slug: '', admin_name: '', admin_email: '', admin_password: '',
   });
   const [businessTypes, setBusinessTypes] = useState<string[]>([]);
+  const [unitType, setUnitType] = useState<TenantUnitType | null>(null);
   const [creating, setCreating] = useState(false);
   const [checking, setChecking] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
@@ -1348,6 +1426,7 @@ function CreateTab({ onCreated }: { onCreated: () => void }) {
         body: {
           ...form,
           business_types: businessTypes,
+          unit_type: unitType,
         },
       });
       if (error) {
@@ -1370,9 +1449,28 @@ function CreateTab({ onCreated }: { onCreated: () => void }) {
             owner_email: form.admin_email,
             initial_password: form.admin_password,
             business_types: businessTypes,
+            unit_type: unitType,
           } as any,
         });
         saveLocalTenantBusinessTypes(data.tenant?.id, form.slug, businessTypes);
+        saveLocalTenantUnitType(data.tenant?.id, form.slug, unitType);
+
+        if (data.tenant?.id && (businessTypes.length > 0 || unitType)) {
+          const { data: st } = await supabase
+            .from('store_settings')
+            .select('id, print_settings')
+            .eq('tenant_id', data.tenant.id)
+            .maybeSingle();
+          if (st) {
+            const ps: { [key: string]: Json | undefined } =
+              st.print_settings && typeof st.print_settings === 'object' && !Array.isArray(st.print_settings)
+                ? { ...st.print_settings }
+                : {};
+            ps.business_types = businessTypes;
+            ps.unit_type = unitType ?? null;
+            await supabase.from('store_settings').update({ print_settings: ps }).eq('id', st.id);
+          }
+        }
       } catch (e) {
         console.warn('Audit log warning:', e);
       }
@@ -1380,6 +1478,7 @@ function CreateTab({ onCreated }: { onCreated: () => void }) {
       setFeedback({ type: 'ok', text: `Estabelecimento "${data.tenant.name}" criado com sucesso!` });
       setForm({ name: '', slug: '', admin_name: '', admin_email: '', admin_password: '' });
       setBusinessTypes([]);
+      setUnitType(null);
       setTimeout(onCreated, 1500);
     } catch (err: any) {
       setFeedback({ type: 'error', text: err.message || 'Erro ao criar tenant' });
@@ -1419,6 +1518,41 @@ function CreateTab({ onCreated }: { onCreated: () => void }) {
               )}
             </div>
             <p className="text-xs text-muted-foreground">Será usado na URL: /{form.slug || 'slug'}</p>
+          </div>
+
+          {/* Tipo de Unidade (Matriz / Filial) */}
+          <div className="space-y-2">
+            <Label className="text-xs font-semibold uppercase text-muted-foreground tracking-wider">
+              Tipo de Unidade
+            </Label>
+            <div className="grid grid-cols-2 gap-2">
+              {([
+                { value: 'matriz' as const, label: 'Matriz', desc: 'Unidade principal' },
+                { value: 'filial' as const, label: 'Filial', desc: 'Unidade secundária' },
+              ]).map((opt) => {
+                const checked = unitType === opt.value;
+                return (
+                  <label
+                    key={opt.value}
+                    className={`flex items-center gap-2.5 p-2.5 rounded-lg border text-xs cursor-pointer select-none transition-all ${checked
+                        ? 'border-primary bg-primary/10 text-primary font-semibold'
+                        : 'border-border/60 hover:bg-muted/50 text-foreground'
+                      }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => setUnitType(prev => (prev === opt.value ? null : opt.value))}
+                      className="h-3.5 w-3.5 rounded border-input text-primary focus:ring-primary"
+                    />
+                    <div className="leading-tight">
+                      <span className="block">{opt.label}</span>
+                      <span className="text-[10px] text-muted-foreground font-normal">{opt.desc}</span>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
           </div>
 
           {/* Tipos de Negócio */}
@@ -1511,7 +1645,7 @@ export function SuperAdminContent({ withHeader = true, initialTab = 'dashboard',
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const [tenantsRes, membersRes, profilesRes, salesRes, plansRes, auditRes] = await Promise.all([
+      const [tenantsRes, membersRes, profilesRes, salesRes, plansRes, auditRes, settingsRes] = await Promise.all([
         supabase.from('tenants').select('*').order('created_at'),
         supabase.from('tenant_members').select('user_id, tenant_id, role'),
         supabase.from('profiles').select('id, name, email, phone'),
@@ -1520,7 +1654,9 @@ export function SuperAdminContent({ withHeader = true, initialTab = 'dashboard',
         supabase.from('audit_logs')
           .select('entity_id, details')
           .eq('entity_type', 'tenant')
-          .limit(100),
+          .order('created_at', { ascending: false })
+          .limit(200),
+        supabase.from('store_settings').select('tenant_id, print_settings'),
       ]);
 
       const rawTenants = (tenantsRes.data || []) as any[];
@@ -1529,6 +1665,7 @@ export function SuperAdminContent({ withHeader = true, initialTab = 'dashboard',
       const sales = salesRes.data || [];
       const plans = (plansRes.data || []) as any[];
       const auditLogs = auditRes.data || [];
+      const allStoreSettings = (settingsRes.data || []) as any[];
 
       // Link owner details and plans to each tenant
       const enrichedTenants: Tenant[] = rawTenants.map(t => {
@@ -1538,6 +1675,8 @@ export function SuperAdminContent({ withHeader = true, initialTab = 'dashboard',
         const prof = adminMember ? profiles.find(p => p.id === adminMember.user_id) : null;
         const tenantAudit = auditLogs.find(a => a.entity_id === t.id);
         const details = (tenantAudit?.details as any) || {};
+        const stRow = allStoreSettings.find(s => s.tenant_id === t.id);
+        const stPs = (stRow?.print_settings && typeof stRow.print_settings === 'object') ? stRow.print_settings : {};
 
         const plan = plans.find(p => p.tenant_id === t.id);
 
@@ -1547,9 +1686,16 @@ export function SuperAdminContent({ withHeader = true, initialTab = 'dashboard',
         const initialPassword = details.initial_password || details.new_password_set || '';
 
         const localBT = loadLocalTenantBusinessTypes(t.id, t.slug);
+        const settingsBT = Array.isArray(stPs.business_types) && stPs.business_types.length > 0 ? stPs.business_types : null;
         const auditBT = details.business_types && Array.isArray(details.business_types) ? details.business_types : null;
         const dbBT = Array.isArray(t.business_types) && t.business_types.length > 0 ? t.business_types : null;
-        const business_types = dbBT || auditBT || (localBT.length > 0 ? localBT : []);
+        const business_types = dbBT || settingsBT || auditBT || (localBT.length > 0 ? localBT : []);
+
+        const unit_type =
+          normalizeTenantUnitType(t.unit_type) ||
+          normalizeTenantUnitType(stPs.unit_type) ||
+          normalizeTenantUnitType(details.unit_type) ||
+          loadLocalTenantUnitType(t.id, t.slug);
 
         return {
           id: t.id,
@@ -1560,6 +1706,7 @@ export function SuperAdminContent({ withHeader = true, initialTab = 'dashboard',
           logo: t.logo,
           login_icon: t.login_icon,
           business_types,
+          unit_type,
           ownerName,
           ownerEmail,
           ownerPhone,

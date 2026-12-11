@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { User as SupabaseUser } from '@supabase/supabase-js';
 import { formatAuthError, withRetry } from '@/lib/auth-errors';
 import { withTimeout, TimeoutError } from '@/lib/with-timeout';
+import { type TenantUnitType, fetchTenantUnitType } from '@/lib/tenant-unit';
 
 const LOGIN_TIMEOUT_MS = 15000;
 
@@ -16,6 +17,7 @@ export interface AppUser {
   tenantId: string;
   tenantSlug: string;
   tenantName: string;
+  tenantUnitType?: TenantUnitType | null;
 }
 
 interface AuthContextType {
@@ -96,15 +98,19 @@ async function loadAppUser(supaUser: SupabaseUser): Promise<AppUser | null> {
 
       const userName = profile?.name || supaUser.user_metadata?.name || supaUser.email?.split('@')[0] || 'Usuário';
       const userEmail = profile?.email || supaUser.email || '';
+      const resolvedTenantId = tenantId || 'default';
+      const resolvedTenantSlug = tenantSlug || 'default';
+      const tenantUnitType = tenantId ? await fetchTenantUnitType(tenantId, tenantSlug) : null;
 
       return {
         id: supaUser.id,
         name: userName,
         email: userEmail,
         role: bestRole,
-        tenantId: tenantId || 'default',
-        tenantSlug: tenantSlug || 'default',
+        tenantId: resolvedTenantId,
+        tenantSlug: resolvedTenantSlug,
         tenantName: tenantName || (bestRole === 'superadmin' ? 'Super Admin' : 'Minha Loja'),
+        tenantUnitType,
       };
     }, 2, 600);
   } catch (err) {
