@@ -433,6 +433,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     orders: 0, sales: 0, stockEntries: 0, tables: 0,
     coupons: 0, noteOptions: 0, settings: 0,
   });
+  const serverLoadedRef = useRef<Record<string, boolean>>({});
 
   // Debounce timers for burst events
   const debounceTimersRef = useRef<{ [entity: string]: NodeJS.Timeout }>({});
@@ -486,7 +487,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     const cats = res.data;
     if (activeRefreshRef.current !== sharedRefresh || seqRef.current.categories !== currentSeq) return;
-    if (cats) {
+    if (!res.error && cats) {
+      serverLoadedRef.current.categories = true;
       setCategories(prev => {
         const orderIds = loadLS<string[]>('izy_categories_order', []);
         const dbCats = cats.map(dbToCategory);
@@ -532,7 +534,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     const prods = res.data;
     if (activeRefreshRef.current !== sharedRefresh || seqRef.current.products !== currentSeq) return;
-    if (prods) {
+    if (!res.error && prods) {
+      serverLoadedRef.current.products = true;
       setProducts(prev => {
         const orderIds = loadLS<string[]>('izy_products_order', []);
         const dbProds = prods.map(dbToProduct);
@@ -566,9 +569,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timer = debounceTimersRef.current.customers;
     if (timer) { clearTimeout(timer); delete debounceTimersRef.current.customers; }
     const currentSeq = ++seqRef.current.customers;
-    const { data: custs } = await supabase.from('customers').select('*').eq('tenant_id', user?.tenantId || '');
+    const { data: custs, error: custsErr } = await supabase.from('customers').select('*').eq('tenant_id', user?.tenantId || '');
     if (activeRefreshRef.current !== sharedRefresh || seqRef.current.customers !== currentSeq) return;
-    if (custs) {
+    if (!custsErr && custs) {
+      serverLoadedRef.current.customers = true;
       setCustomers(prev => {
         const dbCusts = custs.map(dbToCustomer);
         const dbIds = new Set(dbCusts.map(c => c.id));
@@ -592,9 +596,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timer = debounceTimersRef.current.suppliers;
     if (timer) { clearTimeout(timer); delete debounceTimersRef.current.suppliers; }
     const currentSeq = ++seqRef.current.suppliers;
-    const { data: supps } = await supabase.from('suppliers').select('*').eq('tenant_id', user?.tenantId || '');
+    const { data: supps, error: suppsErr } = await supabase.from('suppliers').select('*').eq('tenant_id', user?.tenantId || '');
     if (activeRefreshRef.current !== sharedRefresh || seqRef.current.suppliers !== currentSeq) return;
-    if (supps) {
+    if (!suppsErr && supps) {
+      serverLoadedRef.current.suppliers = true;
       setSuppliers(prev => {
         const dbSupps = supps.map(dbToSupplier);
         const dbIds = new Set(dbSupps.map(s => s.id));
@@ -622,6 +627,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const sls = await collectPages<any>((offset, size) => supabase.from('sales').select('*').eq('tenant_id', user?.tenantId || '').gte('date', bounds.from).lte('date', bounds.to).order('date', { ascending: false }).order('id', { ascending: false }).range(offset, offset + size - 1));
     if (activeRefreshRef.current !== sharedRefresh || seqRef.current.sales !== currentSeq) return;
     if (sls) {
+      serverLoadedRef.current.sales = true;
       const parsedSls = sls.map(dbToSale);
       const pendingSaleMap = new Map<string, Sale>();
       if (syncOutbox) {
@@ -660,9 +666,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timer = debounceTimersRef.current.stockEntries;
     if (timer) { clearTimeout(timer); delete debounceTimersRef.current.stockEntries; }
     const currentSeq = ++seqRef.current.stockEntries;
-    const { data: stks } = await supabase.from('stock_entries').select('*').eq('tenant_id', user?.tenantId || '').order('date', { ascending: false });
+    const { data: stks, error: stksErr } = await supabase.from('stock_entries').select('*').eq('tenant_id', user?.tenantId || '').order('date', { ascending: false });
     if (activeRefreshRef.current !== sharedRefresh || seqRef.current.stockEntries !== currentSeq) return;
-    if (stks) {
+    if (!stksErr && stks) {
+      serverLoadedRef.current.stockEntries = true;
       const parsedStks = stks.map(dbToStockEntry);
       setStockEntries(parsedStks);
       persistSnapshot('catalog_snapshots', 'stock_entries', 'izy_stock_entries', parsedStks);
@@ -718,6 +725,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (activeRefreshRef.current !== sharedRefresh || seqRef.current.tables !== currentSeqTables || seqRef.current.orders !== currentSeqOrders) return;
 
     // 1. Process Orders
+    serverLoadedRef.current.orders = true;
+    serverLoadedRef.current.tables = true;
     const parsedDbOrds = (ords || []).map(dbToOrder);
     // Calcula a lista final antes de montar as mesas (o updater do React pode rodar depois).
     const dbIds = new Set(parsedDbOrds.map(o => o.id));
@@ -828,9 +837,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timer = debounceTimersRef.current.coupons;
     if (timer) { clearTimeout(timer); delete debounceTimersRef.current.coupons; }
     const currentSeq = ++seqRef.current.coupons;
-    const { data: cpns } = await supabase.from('coupons').select('*').eq('tenant_id', user?.tenantId || '');
+    const { data: cpns, error: cpnsErr } = await supabase.from('coupons').select('*').eq('tenant_id', user?.tenantId || '');
     if (activeRefreshRef.current !== sharedRefresh || seqRef.current.coupons !== currentSeq) return;
-    if (cpns) {
+    if (!cpnsErr && cpns) {
+      serverLoadedRef.current.coupons = true;
       const parsedCpns = cpns.map(dbToCoupon);
       setCoupons(parsedCpns);
       persistSnapshot('catalog_snapshots', 'coupons', 'izy_coupons', parsedCpns);
@@ -849,9 +859,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timer = debounceTimersRef.current.noteOptions;
     if (timer) { clearTimeout(timer); delete debounceTimersRef.current.noteOptions; }
     const currentSeq = ++seqRef.current.noteOptions;
-    const { data: opts } = await supabase.from('product_note_options').select('*').eq('tenant_id', user?.tenantId || '');
+    const { data: opts, error: optsErr } = await supabase.from('product_note_options').select('*').eq('tenant_id', user?.tenantId || '');
     if (activeRefreshRef.current !== sharedRefresh || seqRef.current.noteOptions !== currentSeq) return;
-    if (opts) {
+    if (!optsErr && opts) {
+      serverLoadedRef.current.noteOptions = true;
       setNoteOptions(prev => {
         const dbOpts = opts.map(dbToNoteOption);
         const dbIds = new Set(dbOpts.map(o => o.id));
@@ -879,7 +890,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     tenantIdRef.current = tenantId;
     const lsKey = tenantId ? `print_settings_${tenantId}` : null;
 
-    const [{ data: setts }, { data: cashRegs }, tenantNameRes] = await Promise.all([
+    const [{ data: setts, error: settsErr }, { data: cashRegs, error: cashErr }, tenantNameRes] = await Promise.all([
       tenantId
         ? supabase.from('store_settings').select('*').eq('tenant_id', tenantId).limit(1)
         : supabase.from('store_settings').select('*').limit(1),
@@ -891,7 +902,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     if (activeRefreshRef.current !== sharedRefresh || seqRef.current.settings !== currentSeq) return;
 
-    if (setts && setts.length > 0) {
+    if (!settsErr && setts && setts.length > 0) {
+      serverLoadedRef.current.settings = true;
       const nextSettings: StoreSettings = {
         tableCount: setts[0].table_count,
         serviceFeePercentage: setts[0].service_fee_percentage ? Number(setts[0].service_fee_percentage) : undefined,
@@ -927,7 +939,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 ...(Array.isArray(cfg.pizzaSizes) ? { pizzaSizes: cfg.pizzaSizes } : {}),
               };
             });
-            saveLS('izy_categories', nextCats);
+            persistSnapshot('catalog_snapshots', 'categories', 'izy_categories', nextCats);
             return nextCats;
           });
         }
@@ -972,14 +984,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               };
             });
             const nextProds = sortProducts(mapped, orderIds);
-            saveLS('izy_products', nextProds);
+            persistSnapshot('catalog_snapshots', 'products', 'izy_products', nextProds);
             return nextProds;
           });
         }
       }
     }
-    setIsCashRegisterOpen(!!(cashRegs && cashRegs.length > 0));
-  }, [sharedRefresh, user?.tenantId]);
+    if (!cashErr && cashRegs) {
+      serverLoadedRef.current.cashRegister = true;
+      const openFlag = cashRegs.length > 0;
+      setIsCashRegisterOpen(openFlag);
+      if (offlineFirstEnabled && tenantId) {
+        void saveSnapshot('operational_snapshots', tenantId, 'cash_register_open', openFlag);
+      }
+    }
+  }, [sharedRefresh, user?.tenantId, offlineFirstEnabled, persistSnapshot]);
 
   const fetchSettings = useCallback((fresh = false) => {
     const timer = debounceTimersRef.current.settings;
@@ -990,6 +1009,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const fetchAll = useCallback(async (fresh = false) => {
     if (!user?.id) return;
+    if (offlineFirstEnabled && typeof navigator !== 'undefined' && navigator.onLine === false) return;
     try {
       await Promise.all([
         fetchCategories(fresh),
@@ -1063,9 +1083,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Initial data fetch & tenant-isolated IndexedDB hydration (Offline-First pilot only)
   const userId = user?.id;
   useEffect(() => {
+    serverLoadedRef.current = {};
+  }, [user?.tenantId]);
+
+  useEffect(() => {
     if (!offlineFirstEnabled || !user?.tenantId) return;
     let cancelled = false;
-    const seqSnapshot = { ...seqRef.current };
     const tenantId = user.tenantId;
 
     void (async () => {
@@ -1073,7 +1096,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const [
           snapCats, snapProds, snapCusts, snapSupps,
           snapOrders, snapTables, snapSales, snapStock,
-          snapCoupons, snapNotes, snapSettings, snapPrintSettings,
+          snapCoupons, snapNotes, snapSettings, snapPrintSettings, snapCashOpen,
         ] = await Promise.all([
           loadSnapshot<ProductCategory[]>('catalog_snapshots', tenantId, 'categories'),
           loadSnapshot<Product[]>('catalog_snapshots', tenantId, 'products'),
@@ -1087,20 +1110,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           loadSnapshot<ProductNoteOption[]>('catalog_snapshots', tenantId, 'note_options'),
           loadSnapshot<StoreSettings>('catalog_snapshots', tenantId, 'settings'),
           loadSnapshot<PrintSettings>('catalog_snapshots', tenantId, 'print_settings'),
+          loadSnapshot<boolean>('operational_snapshots', tenantId, 'cash_register_open'),
         ]);
         if (cancelled) return;
-        if (snapCats && seqRef.current.categories === seqSnapshot.categories) setCategories(snapCats);
-        if (snapProds && seqRef.current.products === seqSnapshot.products) setProducts(snapProds);
-        if (snapCusts && seqRef.current.customers === seqSnapshot.customers) setCustomers(snapCusts);
-        if (snapSupps && seqRef.current.suppliers === seqSnapshot.suppliers) setSuppliers(snapSupps);
-        if (snapStock && seqRef.current.stockEntries === seqSnapshot.stockEntries) setStockEntries(snapStock);
-        if (snapCoupons && seqRef.current.coupons === seqSnapshot.coupons) setCoupons(snapCoupons);
-        if (snapNotes && seqRef.current.noteOptions === seqSnapshot.noteOptions) setNoteOptions(snapNotes);
-        if (snapSettings && seqRef.current.settings === seqSnapshot.settings) setSettings(snapSettings);
-        if (snapPrintSettings && seqRef.current.settings === seqSnapshot.settings) setPrintSettings(snapPrintSettings);
+        const loadedAny = Boolean(snapCats || snapProds || snapTables || snapOrders);
+        if (snapCats && !serverLoadedRef.current.categories) setCategories(snapCats);
+        if (snapProds && !serverLoadedRef.current.products) setProducts(snapProds);
+        if (snapCusts && !serverLoadedRef.current.customers) setCustomers(snapCusts);
+        if (snapSupps && !serverLoadedRef.current.suppliers) setSuppliers(snapSupps);
+        if (snapStock && !serverLoadedRef.current.stockEntries) setStockEntries(snapStock);
+        if (snapCoupons && !serverLoadedRef.current.coupons) setCoupons(snapCoupons);
+        if (snapNotes && !serverLoadedRef.current.noteOptions) setNoteOptions(snapNotes);
+        if (snapSettings && !serverLoadedRef.current.settings) setSettings(snapSettings);
+        if (snapPrintSettings && !serverLoadedRef.current.settings) setPrintSettings(snapPrintSettings);
+        if (snapCashOpen !== null && !serverLoadedRef.current.cashRegister) setIsCashRegisterOpen(snapCashOpen);
 
         const pendingSales = syncOutbox ? syncOutbox.list().filter((e): e is Extract<typeof e, { entity: 'sale' }> => e.entity === 'sale') : [];
-        if (snapSales && seqRef.current.sales === seqSnapshot.sales) {
+        if (snapSales && !serverLoadedRef.current.sales) {
           const existingIds = new Set(snapSales.map(s => s.orderId));
           const optimisticSales: Sale[] = pendingSales
             .filter(ps => !existingIds.has(ps.payload.order.id))
@@ -1116,7 +1142,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             }));
           setSales([...optimisticSales, ...snapSales]);
         }
-        if (snapOrders && seqRef.current.orders === seqSnapshot.orders) {
+        if (snapOrders && !serverLoadedRef.current.orders) {
           let reconciled = orderOutbox ? reconcilePendingOrders(snapOrders, orderOutbox.list()) : snapOrders;
           if (pendingSales.length > 0) {
             const byId = new Map(pendingSales.map(ps => [ps.payload.order.id, ps.payload.completedAt]));
@@ -1127,14 +1153,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ordersRef.current = reconciled;
           setOrders(reconciled);
         }
-        if (snapTables && seqRef.current.tables === seqSnapshot.tables) {
+        if (snapTables && !serverLoadedRef.current.tables) {
           const soldOrderIds = new Set(pendingSales.map(ps => ps.payload.order.id));
           const normalizedTables = soldOrderIds.size > 0
             ? snapTables.map(t => (t.orderId && soldOrderIds.has(t.orderId)) ? { ...t, status: 'available' as const, orderId: undefined } : t)
             : snapTables;
+          tablesRef.current = normalizedTables;
           setTables(normalizedTables);
         }
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (loadedAny || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
           setLoading(false);
         }
       } catch (err) {

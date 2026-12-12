@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
+import { useStore } from '@/contexts/StoreContext';
 import { useAttendantPermissions } from '@/hooks/use-attendant-permissions';
 import { useTenantNavigate } from '@/hooks/use-tenant-navigate';
 import { supabase } from '@/integrations/supabase/client';
@@ -60,37 +61,74 @@ const ShortcutCard: React.FC<{ icon: React.ElementType; label: string; color: Se
   );
 };
 
+function readCachedHomeCashStatus(tenantId?: string): { open: boolean; openedAt?: string } | null {
+  if (typeof window === 'undefined' || !tenantId) return null;
+  try {
+    const raw = localStorage.getItem(`izy_home_cash_status:${tenantId}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 const Home: React.FC = () => {
   const navigate = useTenantNavigate();
   const { user, isAdmin } = useAuth();
+  const { isCashRegisterOpen, offlineFirstEnabled, isOnline } = useStore();
   const { permissions } = useAttendantPermissions();
 
   const can = (key: 'manage_customers' | 'manage_products' | 'manage_stock' | 'open_cash_register') =>
     isAdmin || !!permissions[key];
 
   // Cash register status
-  const [cashStatus, setCashStatus] = useState<{ open: boolean; openedAt?: string; loading: boolean }>({
-    open: false, loading: true,
+  const [cashStatus, setCashStatus] = useState<{ open: boolean; openedAt?: string; loading: boolean }>(() => {
+    if (offlineFirstEnabled && user?.tenantId) {
+      const cached = readCachedHomeCashStatus(user.tenantId);
+      if (cached) return { ...cached, loading: false };
+      if (!isOnline) return { open: isCashRegisterOpen, loading: false };
+    }
+    return { open: false, loading: true };
   });
 
   useEffect(() => {
     let mounted = true;
+    const fallbackCached = offlineFirstEnabled ? readCachedHomeCashStatus(user?.tenantId) : null;
+    if (offlineFirstEnabled && !isOnline) {
+      setCashStatus(fallbackCached ? { ...fallbackCached, loading: false } : { open: isCashRegisterOpen, loading: false });
+      return () => { mounted = false; };
+    }
     (async () => {
-      const { data } = await supabase
-        .from('cash_registers')
-        .select('opened_at, closed_at')
-        .is('closed_at', null)
-        .order('opened_at', { ascending: false })
-        .limit(1);
-      if (!mounted) return;
-      if (data && data.length > 0) {
-        setCashStatus({ open: true, openedAt: data[0].opened_at, loading: false });
-      } else {
-        setCashStatus({ open: false, loading: false });
+      try {
+        const { data, error } = await supabase
+          .from('cash_registers')
+          .select('opened_at, closed_at')
+          .is('closed_at', null)
+          .order('opened_at', { ascending: false })
+          .limit(1);
+        if (!mounted) return;
+        if (error) {
+          setCashStatus(fallbackCached ? { ...fallbackCached, loading: false } : { open: isCashRegisterOpen, loading: false });
+          return;
+        }
+        const nextStatus = data && data.length > 0
+          ? { open: true, openedAt: data[0].opened_at, loading: false }
+          : { open: false, loading: false };
+        setCashStatus(nextStatus);
+        if (offlineFirstEnabled && user?.tenantId) {
+          try {
+            localStorage.setItem(
+              `izy_home_cash_status:${user.tenantId}`,
+              JSON.stringify({ open: nextStatus.open, openedAt: nextStatus.openedAt }),
+            );
+          } catch { }
+        }
+      } catch {
+        if (!mounted) return;
+        setCashStatus(fallbackCached ? { ...fallbackCached, loading: false } : { open: isCashRegisterOpen, loading: false });
       }
     })();
     return () => { mounted = false; };
-  }, []);
+  }, [offlineFirstEnabled, isOnline, isCashRegisterOpen, user?.tenantId]);
 
   const firstName = (user?.name || '').trim().split(/\s+/)[0] || 'usuário';
 

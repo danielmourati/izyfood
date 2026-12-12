@@ -7,6 +7,12 @@ import {
   usesDurableOrderOutbox,
 } from '@/lib/offline-feature';
 import {
+  CACHED_USER_KEY,
+  OFFLINE_USER_KEY,
+  hasUsableSupabaseMemberResponse,
+  readOfflineUserSnapshot,
+} from '@/lib/offline-auth';
+import {
   clearTenantOfflineData,
   exportTenantOfflineBackup,
   getOfflineStorageStats,
@@ -247,5 +253,40 @@ describe('Offline print queue & strict anti-reprint protection', () => {
         alreadyDispatchedLocally: new Set(),
       }),
     ).toEqual([]);
+  });
+});
+
+describe('Offline auth snapshot & network failure protection', () => {
+  it('restores pilot user from OFFLINE_USER_KEY or CACHED_USER_KEY while rejecting default/non-pilot users', () => {
+    const store = memoryStorage();
+    const validUser = {
+      id: 'u-1',
+      name: 'Daniel',
+      email: 'd@test.com',
+      role: 'admin',
+      tenantId: 'tenant-lp',
+      tenantSlug: 'loja-padrao',
+      tenantName: 'Lanchonete Fic&Tícia',
+    };
+    store.setItem(CACHED_USER_KEY, JSON.stringify(validUser));
+    expect(readOfflineUserSnapshot(store, 'u-1')).toEqual(validUser);
+    expect(readOfflineUserSnapshot(store, 'other-user')).toBeNull();
+
+    // Never restores a broken "Minha Loja" ('default') fallback user
+    store.setItem(OFFLINE_USER_KEY, JSON.stringify({ ...validUser, tenantId: 'default', tenantSlug: 'default', tenantName: 'Minha Loja' }));
+    // Still falls back to valid CACHED_USER_KEY when OFFLINE_USER_KEY was poisoned with 'default'
+    expect(readOfflineUserSnapshot(store, 'u-1')).toEqual(validUser);
+
+    // Rejects non-pilot tenants
+    const zezinhoStore = memoryStorage();
+    zezinhoStore.setItem(CACHED_USER_KEY, JSON.stringify({ ...validUser, tenantSlug: 'zezinho' }));
+    expect(readOfflineUserSnapshot(zezinhoStore, 'u-1')).toBeNull();
+  });
+
+  it('detects silent Supabase { data: null, error } responses so offline auth never overwrites with default', () => {
+    expect(hasUsableSupabaseMemberResponse({ memberErr: new TypeError('Failed to fetch'), hasMember: false })).toBe(false);
+    expect(hasUsableSupabaseMemberResponse({ profileErr: new Error('network'), hasMember: false })).toBe(false);
+    expect(hasUsableSupabaseMemberResponse({ hasMember: true })).toBe(true);
+    expect(hasUsableSupabaseMemberResponse({ hasMember: false })).toBe(true);
   });
 });

@@ -5,22 +5,19 @@ import { formatAuthError, withRetry } from '@/lib/auth-errors';
 import { withTimeout, TimeoutError } from '@/lib/with-timeout';
 import { type TenantUnitType, fetchTenantUnitType } from '@/lib/tenant-unit';
 import { isOfflineFirstEnabled } from '@/lib/offline-feature';
+import {
+  OFFLINE_USER_KEY,
+  CACHED_USER_KEY,
+  readOfflineUserSnapshot,
+  hasUsableSupabaseMemberResponse,
+} from '@/lib/offline-auth';
+import { isNetworkLikeError } from '@/lib/sync-outbox';
 
 const LOGIN_TIMEOUT_MS = 15000;
-const OFFLINE_USER_KEY = 'izyfood_offline_user_v1';
 
-function readOfflineUserSnapshot(userId?: string): AppUser | null {
+function getOfflineUser(userId?: string): AppUser | null {
   if (typeof window === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(OFFLINE_USER_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as AppUser;
-    if (!parsed?.id || (userId && parsed.id !== userId)) return null;
-    if (!isOfflineFirstEnabled(parsed.tenantSlug)) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
+  return readOfflineUserSnapshot<AppUser>(localStorage, userId);
 }
 
 export type AppRole = 'admin' | 'atendente' | 'motoboy' | 'superadmin';
@@ -62,12 +59,16 @@ function fetchAppUser(supaUser: SupabaseUser): Promise<AppUser | null> {
 
 async function loadAppUser(supaUser: SupabaseUser): Promise<AppUser | null> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    const offlineCached = readOfflineUserSnapshot(supaUser.id);
+    const offlineCached = getOfflineUser(supaUser.id);
     if (offlineCached) return offlineCached;
   }
   try {
     return await withRetry(async () => {
-      const [{ data: profile }, { data: rolesData }, { data: memberData }] = await Promise.all([
+      const [
+        { data: profile, error: profileErr },
+        { data: rolesData, error: rolesErr },
+        { data: memberData, error: memberErr },
+      ] = await Promise.all([
         supabase.from('profiles').select('name, email').eq('id', supaUser.id).maybeSingle(),
         supabase.from('user_roles').select('role').eq('user_id', supaUser.id),
         supabase
@@ -77,6 +78,22 @@ async function loadAppUser(supaUser: SupabaseUser): Promise<AppUser | null> {
           .limit(1)
           .maybeSingle(),
       ]);
+
+      if (
+        !hasUsableSupabaseMemberResponse({
+          profileErr,
+          rolesErr,
+          memberErr,
+          hasMember: Boolean(memberData),
+        })
+      ) {
+        const offlineCached = getOfflineUser(supaUser.id);
+        const queryErr = memberErr || profileErr || rolesErr;
+        if (offlineCached && isNetworkLikeError(queryErr)) {
+          return offlineCached;
+        }
+        throw queryErr || new Error('Falha ao carregar vínculo do usuário');
+      }
 
       const roles = (rolesData || []).map(r => r.role as AppRole);
       if (memberData?.role && !roles.includes(memberData.role as AppRole)) {
@@ -101,12 +118,16 @@ async function loadAppUser(supaUser: SupabaseUser): Promise<AppUser | null> {
       // Se não encontrou slug ou tenantId, buscar diretamente na tabela tenants
       if (!tenantId || !tenantSlug) {
         try {
-          const { data: tData } = await supabase
+          const { data: tData, error: tErr } = await supabase
             .from('tenants')
             .select('id, name, slug')
             .order('created_at', { ascending: true })
             .limit(1)
             .maybeSingle();
+          if (tErr) {
+            const offlineCached = getOfflineUser(supaUser.id);
+            if (offlineCached && isNetworkLikeError(tErr)) return offlineCached;
+          }
           if (tData) {
             tenantId = tData.id;
             tenantSlug = tData.slug;
@@ -121,6 +142,10 @@ async function loadAppUser(supaUser: SupabaseUser): Promise<AppUser | null> {
       const userEmail = profile?.email || supaUser.email || '';
       const resolvedTenantId = tenantId || 'default';
       const resolvedTenantSlug = tenantSlug || 'default';
+      if (resolvedTenantId === 'default' || resolvedTenantSlug === 'default') {
+        const offlineCached = getOfflineUser(supaUser.id);
+        if (offlineCached) return offlineCached;
+      }
       const tenantUnitType = tenantId ? await fetchTenantUnitType(tenantId, tenantSlug) : null;
 
       return {
@@ -136,7 +161,7 @@ async function loadAppUser(supaUser: SupabaseUser): Promise<AppUser | null> {
     }, 2, 600);
   } catch (err) {
     console.error('[Auth] Erro ao carregar dados do usuário:', err);
-    const offlineCached = readOfflineUserSnapshot(supaUser.id);
+    const offlineCached = getOfflineUser(supaUser.id);
     if (offlineCached) return offlineCached;
     return {
       id: supaUser.id,
@@ -158,9 +183,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (storedDemo) {
         try { return JSON.parse(storedDemo); } catch {}
       }
-      const storedCached = localStorage.getItem('izyfood_cached_user');
+      const storedCached = localStorage.getItem(CACHED_USER_KEY);
       if (storedCached) {
-        try { return JSON.parse(storedCached); } catch {}
+        try {
+          const parsed = JSON.parse(storedCached) as AppUser;
+          if (parsed?.tenantId && parsed.tenantId !== 'default' && isOfflineFirstEnabled(parsed.tenantSlug)) {
+            localStorage.setItem(OFFLINE_USER_KEY, JSON.stringify(parsed));
+          }
+          return parsed;
+        } catch {}
       }
     }
     return null;
@@ -169,7 +200,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       const storedDemo = localStorage.getItem('izyfood_demo_user');
-      const storedCached = localStorage.getItem('izyfood_cached_user');
+      const storedCached = localStorage.getItem(CACHED_USER_KEY);
       if (storedDemo || storedCached) return false;
     }
     return true;
@@ -177,7 +208,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const [isOfflineAuth, setIsOfflineAuth] = useState<boolean>(() => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return Boolean(readOfflineUserSnapshot());
+      return Boolean(getOfflineUser());
     }
     return false;
   });
@@ -186,12 +217,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUserState(newUser);
     if (typeof window !== 'undefined') {
       if (newUser) {
-        localStorage.setItem('izyfood_cached_user', JSON.stringify(newUser));
-        if (isOfflineFirstEnabled(newUser.tenantSlug)) {
+        localStorage.setItem(CACHED_USER_KEY, JSON.stringify(newUser));
+        if (newUser.tenantId && newUser.tenantId !== 'default' && isOfflineFirstEnabled(newUser.tenantSlug)) {
           localStorage.setItem(OFFLINE_USER_KEY, JSON.stringify(newUser));
         }
       } else {
-        localStorage.removeItem('izyfood_cached_user');
+        localStorage.removeItem(CACHED_USER_KEY);
         localStorage.removeItem(OFFLINE_USER_KEY);
       }
     }
@@ -229,7 +260,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } else {
         if (active) {
           const storedDemo = localStorage.getItem('izyfood_demo_user');
-          if (!storedDemo) {
+          const offlineFallback = typeof navigator !== 'undefined' && navigator.onLine === false ? getOfflineUser() : null;
+          if (offlineFallback) {
+            setUser(offlineFallback);
+            setIsOfflineAuth(true);
+          } else if (!storedDemo) {
             setUser(null);
           }
           setLoading(false);
@@ -241,7 +276,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     supabase.auth.getSession().then(async ({ data: { session } }) => {
       if (session?.user) {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          const offlineCached = readOfflineUserSnapshot(session.user.id);
+          const offlineCached = getOfflineUser(session.user.id);
           if (offlineCached && active) {
             setUser(offlineCached);
             setIsOfflineAuth(true);
@@ -257,7 +292,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         } catch (err) {
           console.error('[Auth] Erro na sessão inicial:', err);
-          const offlineCached = readOfflineUserSnapshot(session.user.id);
+          const offlineCached = getOfflineUser(session.user.id);
           if (offlineCached && active) {
             setUser(offlineCached);
             setIsOfflineAuth(true);
@@ -265,8 +300,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       } else {
         const storedDemo = localStorage.getItem('izyfood_demo_user');
-        const storedCached = localStorage.getItem('izyfood_cached_user');
-        if (storedDemo && active) {
+        const storedCached = localStorage.getItem(CACHED_USER_KEY);
+        const offlineCached = typeof navigator !== 'undefined' && navigator.onLine === false ? getOfflineUser() : null;
+        if (offlineCached && active) {
+          setUser(offlineCached);
+          setIsOfflineAuth(true);
+        } else if (storedDemo && active) {
           try { setUser(JSON.parse(storedDemo)); } catch {}
         } else if (storedCached && active) {
           try { setUser(JSON.parse(storedCached)); } catch {}
@@ -275,9 +314,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (active) setLoading(false);
     }).catch(err => {
       console.error('[Auth] Erro ao obter sessão inicial:', err);
-      const offlineCached = readOfflineUserSnapshot();
+      const offlineCached = getOfflineUser();
       const storedDemo = localStorage.getItem('izyfood_demo_user');
-      const storedCached = localStorage.getItem('izyfood_cached_user');
+      const storedCached = localStorage.getItem(CACHED_USER_KEY);
       if (typeof navigator !== 'undefined' && navigator.onLine === false && offlineCached && active) {
         setUser(offlineCached);
         setIsOfflineAuth(true);
