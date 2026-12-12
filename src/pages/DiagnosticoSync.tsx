@@ -5,8 +5,12 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/contexts/StoreContext';
-import { RefreshCw, Copy, Zap, CheckCircle2, AlertCircle, Loader2, Radio } from 'lucide-react';
+import { RefreshCw, Copy, Zap, CheckCircle2, AlertCircle, Loader2, Radio, Wifi, WifiOff, HardDrive, Download, Trash2 } from 'lucide-react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
+import { OrderOutbox } from '@/lib/order-outbox';
+import { SyncOutbox, type DeadLetterEntry } from '@/lib/sync-outbox';
+import { getOfflineSwState, subscribeOfflineSw } from '@/lib/offline-sw';
+import { exportTenantOfflineBackup, getOfflineStorageStats } from '@/lib/offline-db';
 
 type ChannelStatus = 'connecting' | 'ok' | 'error' | 'timeout';
 
@@ -80,7 +84,58 @@ const PS_TEXT_KEYS = ['storeName', 'address', 'document', 'whatsapp', 'pixKey', 
 
 export default function DiagnosticoSync() {
   const { user } = useAuth();
-  const { realtimeStatus, lastRealtimeEventTime, realtimeEventCounts, lastSyncError, fetchAll } = useStore();
+  const {
+    realtimeStatus, lastRealtimeEventTime, realtimeEventCounts, lastSyncError, fetchAll,
+    offlineFirstEnabled, isOnline, pendingSyncCount, deadLetterCount, isSyncingOutbox, syncNow,
+  } = useStore();
+  const [swState, setSwState] = useState(() => getOfflineSwState());
+  const [offlineStats, setOfflineStats] = useState<{
+    backend: 'indexeddb' | 'localstorage';
+    snapshotCount: number;
+    outboxCount: number;
+    deadLetterCount: number;
+    estimatedUsageBytes?: number;
+    estimatedQuotaBytes?: number;
+  } | null>(null);
+  const [deadLetters, setDeadLetters] = useState<DeadLetterEntry[]>([]);
+  const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
+  const [pendingQueueCount, setPendingQueueCount] = useState(0);
+
+  const refreshOfflineDiag = useCallback(async () => {
+    if (!offlineFirstEnabled || !user?.tenantId) return;
+    try {
+      const ordBox = new OrderOutbox(localStorage, user.tenantId);
+      const sBox = new SyncOutbox(localStorage, user.tenantId);
+      setPendingOrdersCount(ordBox.list().length);
+      setPendingQueueCount(sBox.list().length);
+      setDeadLetters(sBox.listDeadLetter());
+      const stats = await getOfflineStorageStats(user.tenantId);
+      setOfflineStats(stats);
+    } catch { }
+  }, [offlineFirstEnabled, user?.tenantId]);
+
+  useEffect(() => subscribeOfflineSw(() => setSwState(getOfflineSwState())), []);
+  useEffect(() => {
+    void refreshOfflineDiag();
+  }, [refreshOfflineDiag, pendingSyncCount, deadLetterCount, isOnline]);
+
+  const handleExportOfflineBackup = async () => {
+    if (!user?.tenantId) return;
+    const backup = await exportTenantOfflineBackup(user.tenantId);
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `degust-offline-backup-${user.tenantSlug || user.tenantId}-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDiscardDeadLetter = (id: string) => {
+    if (!user?.tenantId) return;
+    new SyncOutbox(localStorage, user.tenantId).discardDeadLetter(id);
+    void refreshOfflineDiag();
+  };
   const [manualSyncing, setManualSyncing] = useState(false);
   const [states, setStates] = useState<Record<string, TableState>>(() => {
     const init: Record<string, TableState> = {};
@@ -305,6 +360,93 @@ export default function DiagnosticoSync() {
         <div role="alert" className="border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm font-medium text-destructive">
           Última gravação de pedido: {lastSyncError}
         </div>
+      )}
+
+      {offlineFirstEnabled && (
+        <Card className="border-sky-500/30 bg-sky-500/5">
+          <CardHeader>
+            <CardTitle className="text-base flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <HardDrive className="h-4 w-4 text-sky-600" />
+                Modo Offline-First (Piloto)
+              </span>
+              <div className="flex items-center gap-2">
+                <Badge variant={isOnline ? 'default' : 'destructive'} className="gap-1">
+                  {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+                  {isOnline ? 'Online' : 'Offline'}
+                </Badge>
+                <Badge variant="outline">SW: {swState.status}</Badge>
+              </div>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4 text-sm">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="rounded-lg border bg-background p-3">
+                <div className="text-xs text-muted-foreground">Backend Local</div>
+                <div className="font-mono font-semibold">{offlineStats?.backend || '—'}</div>
+              </div>
+              <div className="rounded-lg border bg-background p-3">
+                <div className="text-xs text-muted-foreground">Snapshots Salvos</div>
+                <div className="font-semibold tabular-nums">{offlineStats?.snapshotCount ?? 0}</div>
+              </div>
+              <div className="rounded-lg border bg-background p-3">
+                <div className="text-xs text-muted-foreground">Fila Pendente</div>
+                <div className="font-semibold tabular-nums">
+                  {pendingOrdersCount} pedido(s) · {pendingQueueCount} venda/log(s)
+                </div>
+              </div>
+              <div className="rounded-lg border bg-background p-3">
+                <div className="text-xs text-muted-foreground">Conflitos (Dead Letter)</div>
+                <div className="font-semibold tabular-nums">{deadLetters.length}</div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                disabled={!isOnline || isSyncingOutbox || pendingSyncCount === 0}
+                onClick={() => void syncNow().finally(() => refreshOfflineDiag())}
+              >
+                {isSyncingOutbox ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1.5" />}
+                Sincronizar agora
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => void handleExportOfflineBackup()}>
+                <Download className="h-4 w-4 mr-1.5" />
+                Exportar backup JSON
+              </Button>
+            </div>
+
+            {deadLetters.length > 0 && (
+              <div className="space-y-2 pt-2 border-t">
+                <div className="text-xs font-semibold text-destructive">Itens com conflito permanente ({deadLetters.length})</div>
+                <div className="space-y-2 max-h-48 overflow-auto">
+                  {deadLetters.map(dl => (
+                    <div key={dl.id} className="flex items-start justify-between gap-2 rounded border border-destructive/30 bg-background p-2.5 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-mono font-semibold">
+                          [{dl.source}] {dl.entityId}
+                        </div>
+                        <div className="text-destructive mt-0.5 break-words">{dl.reason}</div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 shrink-0"
+                        title="Descartar item em conflito"
+                        onClick={() => handleDiscardDeadLetter(dl.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       )}
 
 

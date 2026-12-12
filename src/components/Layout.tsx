@@ -4,6 +4,7 @@ import { SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { AppSidebar } from '@/components/AppSidebar';
 import { BackButton } from '@/components/BackButton';
 import { TrialBanner } from '@/components/TrialBanner';
+import { OfflineStatusBar } from '@/components/OfflineStatusBar';
 import { HeaderClock } from '@/components/HeaderClock';
 import { TenantUnitBadge } from '@/components/TenantUnitBadge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -26,6 +27,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <AppSidebar />
         <div className="flex-1 flex flex-col h-full overflow-hidden">
           <TrialBanner />
+          <OfflineStatusBar />
           {/* Mobile Header */}
           <header className="md:hidden flex items-center gap-2 h-16 border-b bg-card px-4 shrink-0">
             <Tooltip>

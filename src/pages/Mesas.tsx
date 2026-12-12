@@ -5,7 +5,7 @@ import { useTenantNavigate } from '@/hooks/use-tenant-navigate';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { ArrowRightLeft, Merge, Lock, Utensils, Store, Bike, ShoppingBag, Menu, Search } from 'lucide-react';
+import { ArrowRightLeft, Merge, Lock, Utensils, Store, Bike, ShoppingBag, Menu, Search, CloudOff } from 'lucide-react';
 import { toast } from 'sonner';
 import { fmt, getOrderAttendantName } from '@/lib/utils';
 import { differenceInMinutes } from 'date-fns';
@@ -17,7 +17,7 @@ import { dbToOrder } from '@/contexts/StoreContext';
 import { pickTableOrder, canDeleteOrder, allowOrderDelete } from '@/lib/order-merge';
 
 const Mesas = () => {
-  const { tables, orders, setOrders, customers, freeTable, moveOrderTable, lastSyncError } = useStore();
+  const { tables, orders, setOrders, customers, freeTable, moveOrderTable, lastSyncError, offlineFirstEnabled, pendingOrderIds } = useStore();
   const { user } = useAuth();
   const { printOrder, printBill } = usePrinter();
   const navigate = useTenantNavigate();
@@ -311,6 +311,11 @@ const Mesas = () => {
                   >
                     <div className="flex justify-between items-start w-full lg:gap-2">
                       <span className="hidden lg:block min-w-0 flex-1 break-words text-[11px] font-bold opacity-90">{attendantName}</span>
+                      {offlineFirstEnabled && pendingOrderIds.includes(order.id) && (
+                        <span title="Salvo localmente — aguardando sincronização">
+                          <CloudOff className="h-3.5 w-3.5 shrink-0 opacity-95" />
+                        </span>
+                      )}
                       <span className="text-[10px] sm:text-[11px] font-bold opacity-90 whitespace-nowrap ml-auto">
                         {Math.floor(minutesOpen / 1440) > 0 ? `${Math.floor(minutesOpen / 1440)} dias` : `${minutesOpen} min`}
                       </span>
@@ -369,6 +374,10 @@ const Mesas = () => {
                       </span>
                       {isBlocked ? (
                         <Lock className="h-3.5 w-3.5 shrink-0 opacity-90" />
+                      ) : offlineFirstEnabled && order && pendingOrderIds.includes(order.id) ? (
+                        <span title="Salvo localmente — aguardando sincronização">
+                          <CloudOff className="h-3.5 w-3.5 shrink-0 opacity-95" />
+                        </span>
                       ) : (
                         <div className="h-3.5 w-3.5 lg:hidden" />
                       )}

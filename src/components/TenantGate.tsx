@@ -23,9 +23,13 @@ export function TenantGate({ slug, children }: { slug?: string; children: ReactN
     if (!slug) return;
     let alive = true;
     const check = async () => {
-      const { data, error } = await (supabase.rpc as any)('tenant_status', { _slug: slug });
-      if (!alive || error) return; // keep previous state on network errors
-      setStatus(normalizeTenantStatus(data));
+      try {
+        const { data, error } = await (supabase.rpc as any)('tenant_status', { _slug: slug });
+        if (!alive || error) return; // keep previous state on network errors
+        setStatus(normalizeTenantStatus(data));
+      } catch {
+        // Offline or transient network error: preserve current gate state
+      }
     };
     check();
     const id = setInterval(check, 60_000);

@@ -1,10 +1,20 @@
 import { mergePrintedFlags } from '@/lib/printed-guard';
 import { OrderOutbox, reconcilePendingOrders, overlayPendingOrder } from '@/lib/order-outbox';
+import { isOfflineFirstEnabled, usesDurableOrderOutbox } from '@/lib/offline-feature';
+import {
+  SyncOutbox,
+  computeBackoffDelayMs,
+  isNetworkLikeError,
+  isPermanentConflictError,
+} from '@/lib/sync-outbox';
+import { loadSnapshot, saveSnapshot, type SnapshotStoreName } from '@/lib/offline-db';
+import { registerOfflineSw } from '@/lib/offline-sw';
 import { withTimeout } from '@/lib/with-timeout';
 import { SharedRefresh } from '@/lib/shared-refresh';
 import { collectPages, brazilDayBounds, brazilToday } from '@/lib/query-pages';
 import { mergeOrderItems, isTerminalStatus, absorbDuplicateOrderItems, canDeleteOrder, consumeOrderDelete, consumeItemRemovals, allowItemRemoval } from '@/lib/order-merge';
-import { logAudit } from '@/lib/audit';
+import { logAudit, setOfflineAuditEnqueuer } from '@/lib/audit';
+import { toast } from 'sonner';
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useRef } from 'react';
 import { Product, Order, Customer, TableInfo, Supplier, Sale, StockEntry, OrderItem, ProductCategory, DiscountCoupon, StoreSettings, PaymentSplit, ProductNoteOption } from '@/types';
 import { supabase } from '@/integrations/supabase/client';
@@ -65,6 +75,13 @@ interface StoreContextType {
   realtimeEventCounts: Record<string, number>;
   lastSyncError: string | null;
   fetchAll: () => Promise<void>;
+  offlineFirstEnabled: boolean;
+  isOnline: boolean;
+  pendingSyncCount: number;
+  deadLetterCount: number;
+  isSyncingOutbox: boolean;
+  pendingOrderIds: string[];
+  syncNow: () => Promise<void>;
 }
 
 const StoreContext = createContext<StoreContextType | null>(null);
@@ -222,25 +239,34 @@ const PENDING_GRACE_MS = 8000;
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
+  const offlineFirstEnabled = isOfflineFirstEnabled(user?.tenantSlug);
+  const durableOrdersEnabled = usesDurableOrderOutbox(user?.tenantSlug);
   const [loading, setLoading] = useState(true);
+  const [isOnline, setIsOnline] = useState<boolean>(() => typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [deadLetterCount, setDeadLetterCount] = useState(0);
+  const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
+  const [pendingOrderIds, setPendingOrderIds] = useState<string[]>([]);
   const [products, setProducts] = useState<Product[]>(() => {
+    if (offlineFirstEnabled) return [];
     const loaded = loadLS<Product[]>('izy_products', []);
     const orderIds = loadLS<string[]>('izy_products_order', []);
     return sortProducts(loaded, orderIds);
   });
   const [categories, setCategories] = useState<ProductCategory[]>(() => {
+    if (offlineFirstEnabled) return [];
     const loaded = loadLS<ProductCategory[]>('izy_categories', []);
     const orderIds = loadLS<string[]>('izy_categories_order', []);
     return sortCategories(loaded, orderIds);
   });
-  const [orders, setOrders] = useState<Order[]>(() => loadLS('izy_orders', []));
-  const [customers, setCustomers] = useState<Customer[]>(() => loadLS('izy_customers', []));
-  const [tables, setTables] = useState<TableInfo[]>(() => loadLS('izy_tables', []));
-  const [suppliers, setSuppliers] = useState<Supplier[]>(() => loadLS('izy_suppliers', []));
-  const [sales, setSales] = useState<Sale[]>(() => loadLS('izy_sales', []));
-  const [stockEntries, setStockEntries] = useState<StockEntry[]>(() => loadLS('izy_stock_entries', []));
-  const [coupons, setCoupons] = useState<DiscountCoupon[]>(() => loadLS('izy_coupons', []));
-  const [noteOptions, setNoteOptions] = useState<ProductNoteOption[]>(() => loadLS('izy_note_options', []));
+  const [orders, setOrders] = useState<Order[]>(() => (offlineFirstEnabled ? [] : loadLS('izy_orders', [])));
+  const [customers, setCustomers] = useState<Customer[]>(() => (offlineFirstEnabled ? [] : loadLS('izy_customers', [])));
+  const [tables, setTables] = useState<TableInfo[]>(() => (offlineFirstEnabled ? [] : loadLS('izy_tables', [])));
+  const [suppliers, setSuppliers] = useState<Supplier[]>(() => (offlineFirstEnabled ? [] : loadLS('izy_suppliers', [])));
+  const [sales, setSales] = useState<Sale[]>(() => (offlineFirstEnabled ? [] : loadLS('izy_sales', [])));
+  const [stockEntries, setStockEntries] = useState<StockEntry[]>(() => (offlineFirstEnabled ? [] : loadLS('izy_stock_entries', [])));
+  const [coupons, setCoupons] = useState<DiscountCoupon[]>(() => (offlineFirstEnabled ? [] : loadLS('izy_coupons', [])));
+  const [noteOptions, setNoteOptions] = useState<ProductNoteOption[]>(() => (offlineFirstEnabled ? [] : loadLS('izy_note_options', [])));
   const [settings, setSettings] = useState<StoreSettings>({ tableCount: 20 });
   const [printSettings, setPrintSettings] = useState<PrintSettings>({ ...EMPTY_PRINT_SETTINGS });
   const [isCashRegisterOpen, setIsCashRegisterOpen] = useState(false);
@@ -250,9 +276,83 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [lastRealtimeEventTime, setLastRealtimeEventTime] = useState<number | null>(null);
   const [realtimeEventCounts, setRealtimeEventCounts] = useState<Record<string, number>>({});
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
-  const orderOutbox = React.useMemo(() => user?.tenantSlug === 'zezinho' && user.tenantId
-    ? new OrderOutbox(localStorage, user.tenantId) : null, [user?.tenantSlug, user?.tenantId]);
+  const orderOutbox = React.useMemo(() => durableOrdersEnabled && user?.tenantId
+    ? new OrderOutbox(localStorage, user.tenantId) : null, [durableOrdersEnabled, user?.tenantId]);
+  const syncOutbox = React.useMemo(() => offlineFirstEnabled && user?.tenantId
+    ? new SyncOutbox(localStorage, user.tenantId) : null, [offlineFirstEnabled, user?.tenantId]);
   const drainingRef = useRef<Promise<void> | null>(null);
+  const syncDrainingRef = useRef<Promise<void> | null>(null);
+  const backoffAttemptRef = useRef(0);
+  const backoffTimerRef = useRef<number | null>(null);
+
+  const persistSnapshot = useCallback((store: SnapshotStoreName, entity: string, legacyKey: string, data: unknown) => {
+    if (offlineFirstEnabled && user?.tenantId) {
+      void saveSnapshot(store, user.tenantId, entity, data);
+    } else {
+      saveLS(legacyKey, data);
+    }
+  }, [offlineFirstEnabled, user?.tenantId]);
+
+  const refreshOutboxMetrics = useCallback(() => {
+    if (!offlineFirstEnabled) {
+      setPendingSyncCount(0);
+      setDeadLetterCount(0);
+      setPendingOrderIds([]);
+      return;
+    }
+    try {
+      const ordEntries = orderOutbox?.list() ?? [];
+      const syncEntries = syncOutbox?.list() ?? [];
+      const deadEntries = syncOutbox?.listDeadLetter() ?? [];
+      const orderIds = new Set<string>();
+      ordEntries.forEach(e => orderIds.add(e.order.id));
+      syncEntries.forEach(e => {
+        if (e.entity === 'sale') orderIds.add(e.payload.order.id);
+      });
+      setPendingSyncCount(ordEntries.length + syncEntries.length);
+      setDeadLetterCount(deadEntries.length);
+      setPendingOrderIds([...orderIds]);
+    } catch {
+      // Ignore transient parse failures in metrics
+    }
+  }, [offlineFirstEnabled, orderOutbox, syncOutbox]);
+
+  useEffect(() => {
+    refreshOutboxMetrics();
+  }, [refreshOutboxMetrics]);
+
+  useEffect(() => {
+    if (!offlineFirstEnabled) return;
+    void registerOfflineSw(user?.tenantSlug);
+  }, [offlineFirstEnabled, user?.tenantSlug]);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!offlineFirstEnabled || !syncOutbox) {
+      setOfflineAuditEnqueuer(null);
+      return;
+    }
+    setOfflineAuditEnqueuer((params) => {
+      syncOutbox.enqueueAudit({
+        action: params.action,
+        entityType: params.entityType,
+        entityId: params.entityId,
+        details: params.details,
+      });
+      refreshOutboxMetrics();
+    });
+    return () => setOfflineAuditEnqueuer(null);
+  }, [offlineFirstEnabled, syncOutbox, refreshOutboxMetrics]);
   const sharedRefresh = React.useMemo(() => new SharedRefresh(), [user?.id, user?.tenantId]);
   const activeRefreshRef = useRef(sharedRefresh);
   activeRefreshRef.current = sharedRefresh;
@@ -367,7 +467,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const dbIds = new Set(dbCats.map(c => c.id));
         const pendingLocal = prev.filter(c => !dbIds.has(c.id) && isPendingLocalChange(c.id));
         const merged = sortCategories([...dbCats, ...pendingLocal], orderIds);
-        saveLS('izy_categories', merged);
+        persistSnapshot('catalog_snapshots', 'categories', 'izy_categories', merged);
         if (user?.tenantSlug === 'pastelao-junin') {
           setProducts(prevProds => {
             let changed = false;
@@ -379,14 +479,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }
               return p;
             });
-            if (changed) saveLS('izy_products', updated);
+            if (changed) persistSnapshot('catalog_snapshots', 'products', 'izy_products', updated);
             return changed ? updated : prevProds;
           });
         }
         return merged;
       });
     }
-  }, [sharedRefresh, isPendingLocalChange]);
+  }, [sharedRefresh, isPendingLocalChange, persistSnapshot]);
 
   const fetchCategories = useCallback((fresh = false) => {
     const timer = debounceTimersRef.current.categories;
@@ -420,10 +520,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             })
           : merged;
         saveLS('izy_products', formatted);
+        if (offlineFirstEnabled && user?.tenantId) {
+          void saveSnapshot('catalog_snapshots', user.tenantId, 'products', formatted);
+        }
         return formatted;
       });
     }
-  }, [sharedRefresh, isPendingLocalChange]);
+  }, [sharedRefresh, isPendingLocalChange, offlineFirstEnabled, user?.tenantId]);
 
   const fetchProducts = useCallback((fresh = false) => {
     const timer = debounceTimersRef.current.products;
@@ -445,11 +548,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const dbIds = new Set(dbCusts.map(c => c.id));
         const pendingLocal = prev.filter(c => !dbIds.has(c.id) && isPendingLocalChange(c.id));
         const merged = [...dbCusts, ...pendingLocal];
-        saveLS('izy_customers', merged);
+        persistSnapshot('catalog_snapshots', 'customers', 'izy_customers', merged);
         return merged;
       });
     }
-  }, [sharedRefresh, isPendingLocalChange]);
+  }, [sharedRefresh, isPendingLocalChange, persistSnapshot]);
 
   const fetchCustomers = useCallback((fresh = false) => {
     const timer = debounceTimersRef.current.customers;
@@ -471,11 +574,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const dbIds = new Set(dbSupps.map(s => s.id));
         const pendingLocal = prev.filter(s => !dbIds.has(s.id) && isPendingLocalChange(s.id));
         const merged = [...dbSupps, ...pendingLocal];
-        saveLS('izy_suppliers', merged);
+        persistSnapshot('catalog_snapshots', 'suppliers', 'izy_suppliers', merged);
         return merged;
       });
     }
-  }, [sharedRefresh, isPendingLocalChange]);
+  }, [sharedRefresh, isPendingLocalChange, persistSnapshot]);
 
   const fetchSuppliers = useCallback((fresh = false) => {
     const timer = debounceTimersRef.current.suppliers;
@@ -494,10 +597,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (activeRefreshRef.current !== sharedRefresh || seqRef.current.sales !== currentSeq) return;
     if (sls) {
       const parsedSls = sls.map(dbToSale);
-      setSales(parsedSls);
-      saveLS('izy_sales', parsedSls);
+      const pendingSaleMap = new Map<string, Sale>();
+      if (syncOutbox) {
+        for (const entry of syncOutbox.list()) {
+          if (entry.entity === 'sale') {
+            pendingSaleMap.set(entry.payload.order.id, {
+              id: entry.payload.saleId,
+              orderId: entry.payload.order.id,
+              total: entry.payload.order.total,
+              paymentMethod: entry.payload.order.paymentMethod || 'dinheiro',
+              customerId: entry.payload.order.customerId,
+              date: entry.payload.completedAt,
+              items: entry.payload.order.items,
+              paymentSplits: entry.payload.order.paymentSplits,
+            });
+          }
+        }
+      }
+      const existingOrderIds = new Set(parsedSls.map(s => s.orderId));
+      const optimisticPending = [...pendingSaleMap.values()].filter(s => !existingOrderIds.has(s.orderId));
+      const mergedSales = [...optimisticPending, ...parsedSls];
+      setSales(mergedSales);
+      persistSnapshot('operational_snapshots', 'sales', 'izy_sales', mergedSales);
     }
-  }, [sharedRefresh]);
+  }, [sharedRefresh, syncOutbox, persistSnapshot]);
 
   const fetchSales = useCallback((fresh = false) => {
     const timer = debounceTimersRef.current.sales;
@@ -516,9 +639,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (stks) {
       const parsedStks = stks.map(dbToStockEntry);
       setStockEntries(parsedStks);
-      saveLS('izy_stock_entries', parsedStks);
+      persistSnapshot('catalog_snapshots', 'stock_entries', 'izy_stock_entries', parsedStks);
     }
-  }, [sharedRefresh]);
+  }, [sharedRefresh, persistSnapshot]);
 
   const fetchStockEntries = useCallback((fresh = false) => {
     const timer = debounceTimersRef.current.stockEntries;
@@ -582,9 +705,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         isPendingLocalChange(o.id)
       ),
     ];
-    const nextOrders = orderOutbox ? reconcilePendingOrders(fetchedOrders, orderOutbox.list()) : fetchedOrders;
+    const nextOrdersBase = orderOutbox ? reconcilePendingOrders(fetchedOrders, orderOutbox.list()) : fetchedOrders;
+    const pendingSaleMap = new Map<string, { order: Order; completedAt: string }>();
+    if (syncOutbox) {
+      for (const entry of syncOutbox.list()) {
+        if (entry.entity === 'sale') {
+          pendingSaleMap.set(entry.payload.order.id, { order: entry.payload.order, completedAt: entry.payload.completedAt });
+        }
+      }
+    }
+    const nextOrders = pendingSaleMap.size > 0
+      ? nextOrdersBase.map(o => {
+          const pendingSale = pendingSaleMap.get(o.id);
+          return pendingSale
+            ? { ...o, status: 'finalizado' as const, isLocked: false, heldAt: undefined, completedAt: pendingSale.completedAt }
+            : o;
+        })
+      : nextOrdersBase;
     ordersRef.current = nextOrders;
-    saveLS('izy_orders', nextOrders);
+    persistSnapshot('operational_snapshots', 'orders', 'izy_orders', nextOrders);
     setOrders(nextOrders);
 
 
@@ -643,10 +782,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
 
       const merged = Array.from(tableMap.values()).sort((a, b) => a.number - b.number);
-      saveLS('izy_tables', merged);
+      persistSnapshot('operational_snapshots', 'tables', 'izy_tables', merged);
       return merged;
     });
-  }, [sharedRefresh, isPendingLocalChange, user?.tenantId, orderOutbox]);
+  }, [sharedRefresh, isPendingLocalChange, user?.tenantId, orderOutbox, syncOutbox, persistSnapshot]);
 
   const fetchTablesAndOrders = useCallback((fresh = false) => {
     const timer = debounceTimersRef.current.tablesAndOrders;
@@ -668,9 +807,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (cpns) {
       const parsedCpns = cpns.map(dbToCoupon);
       setCoupons(parsedCpns);
-      saveLS('izy_coupons', parsedCpns);
+      persistSnapshot('catalog_snapshots', 'coupons', 'izy_coupons', parsedCpns);
     }
-  }, [sharedRefresh]);
+  }, [sharedRefresh, persistSnapshot]);
 
   const fetchCoupons = useCallback((fresh = false) => {
     const timer = debounceTimersRef.current.coupons;
@@ -692,11 +831,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const dbIds = new Set(dbOpts.map(o => o.id));
         const pendingLocal = prev.filter(o => !dbIds.has(o.id) && isPendingLocalChange(o.id));
         const merged = [...dbOpts, ...pendingLocal];
-        saveLS('izy_note_options', merged);
+        persistSnapshot('catalog_snapshots', 'note_options', 'izy_note_options', merged);
         return merged;
       });
     }
-  }, [sharedRefresh, isPendingLocalChange]);
+  }, [sharedRefresh, isPendingLocalChange, persistSnapshot]);
 
   const fetchNoteOptions = useCallback((fresh = false) => {
     const timer = debounceTimersRef.current.noteOptions;
@@ -727,15 +866,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (activeRefreshRef.current !== sharedRefresh || seqRef.current.settings !== currentSeq) return;
 
     if (setts && setts.length > 0) {
-      setSettings({
+      const nextSettings: StoreSettings = {
         tableCount: setts[0].table_count,
         serviceFeePercentage: setts[0].service_fee_percentage ? Number(setts[0].service_fee_percentage) : undefined,
-      });
+      };
+      setSettings(nextSettings);
+      persistSnapshot('catalog_snapshots', 'settings', 'izy_settings', nextSettings);
       const tenantName = (tenantNameRes as any)?.data?.name || '';
       const dbPs = (setts[0] as any).print_settings;
       if (dbPs && typeof dbPs === 'object' && Object.keys(dbPs).length > 0) {
         const merged: PrintSettings = { ...EMPTY_PRINT_SETTINGS, ...dbPs, storeName: tenantName };
         setPrintSettings(merged);
+        if (offlineFirstEnabled && tenantId) {
+          void saveSnapshot('catalog_snapshots', tenantId, 'print_settings', merged);
+        }
         if (lsKey) {
           localStorage.setItem(lsKey, JSON.stringify(merged));
           (window as any).__printSettingsCache = merged;
@@ -890,8 +1034,91 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
   }, [sharedRefresh, user?.tenantId, isPendingLocalChange, debounceFetch]);
 
-  // Initial data fetch
+  // Initial data fetch & tenant-isolated IndexedDB hydration (Offline-First pilot only)
   const userId = user?.id;
+  useEffect(() => {
+    if (!offlineFirstEnabled || !user?.tenantId) return;
+    let cancelled = false;
+    const seqSnapshot = { ...seqRef.current };
+    const tenantId = user.tenantId;
+
+    void (async () => {
+      try {
+        const [
+          snapCats, snapProds, snapCusts, snapSupps,
+          snapOrders, snapTables, snapSales, snapStock,
+          snapCoupons, snapNotes, snapSettings, snapPrintSettings,
+        ] = await Promise.all([
+          loadSnapshot<ProductCategory[]>('catalog_snapshots', tenantId, 'categories'),
+          loadSnapshot<Product[]>('catalog_snapshots', tenantId, 'products'),
+          loadSnapshot<Customer[]>('catalog_snapshots', tenantId, 'customers'),
+          loadSnapshot<Supplier[]>('catalog_snapshots', tenantId, 'suppliers'),
+          loadSnapshot<Order[]>('operational_snapshots', tenantId, 'orders'),
+          loadSnapshot<TableInfo[]>('operational_snapshots', tenantId, 'tables'),
+          loadSnapshot<Sale[]>('operational_snapshots', tenantId, 'sales'),
+          loadSnapshot<StockEntry[]>('catalog_snapshots', tenantId, 'stock_entries'),
+          loadSnapshot<DiscountCoupon[]>('catalog_snapshots', tenantId, 'coupons'),
+          loadSnapshot<ProductNoteOption[]>('catalog_snapshots', tenantId, 'note_options'),
+          loadSnapshot<StoreSettings>('catalog_snapshots', tenantId, 'settings'),
+          loadSnapshot<PrintSettings>('catalog_snapshots', tenantId, 'print_settings'),
+        ]);
+        if (cancelled) return;
+        if (snapCats && seqRef.current.categories === seqSnapshot.categories) setCategories(snapCats);
+        if (snapProds && seqRef.current.products === seqSnapshot.products) setProducts(snapProds);
+        if (snapCusts && seqRef.current.customers === seqSnapshot.customers) setCustomers(snapCusts);
+        if (snapSupps && seqRef.current.suppliers === seqSnapshot.suppliers) setSuppliers(snapSupps);
+        if (snapStock && seqRef.current.stockEntries === seqSnapshot.stockEntries) setStockEntries(snapStock);
+        if (snapCoupons && seqRef.current.coupons === seqSnapshot.coupons) setCoupons(snapCoupons);
+        if (snapNotes && seqRef.current.noteOptions === seqSnapshot.noteOptions) setNoteOptions(snapNotes);
+        if (snapSettings && seqRef.current.settings === seqSnapshot.settings) setSettings(snapSettings);
+        if (snapPrintSettings && seqRef.current.settings === seqSnapshot.settings) setPrintSettings(snapPrintSettings);
+
+        const pendingSales = syncOutbox ? syncOutbox.list().filter((e): e is Extract<typeof e, { entity: 'sale' }> => e.entity === 'sale') : [];
+        if (snapSales && seqRef.current.sales === seqSnapshot.sales) {
+          const existingIds = new Set(snapSales.map(s => s.orderId));
+          const optimisticSales: Sale[] = pendingSales
+            .filter(ps => !existingIds.has(ps.payload.order.id))
+            .map(ps => ({
+              id: ps.payload.saleId,
+              orderId: ps.payload.order.id,
+              total: ps.payload.order.total,
+              paymentMethod: ps.payload.order.paymentMethod || 'dinheiro',
+              customerId: ps.payload.order.customerId,
+              date: ps.payload.completedAt,
+              items: ps.payload.order.items,
+              paymentSplits: ps.payload.order.paymentSplits,
+            }));
+          setSales([...optimisticSales, ...snapSales]);
+        }
+        if (snapOrders && seqRef.current.orders === seqSnapshot.orders) {
+          let reconciled = orderOutbox ? reconcilePendingOrders(snapOrders, orderOutbox.list()) : snapOrders;
+          if (pendingSales.length > 0) {
+            const byId = new Map(pendingSales.map(ps => [ps.payload.order.id, ps.payload.completedAt]));
+            reconciled = reconciled.map(o =>
+              byId.has(o.id) ? { ...o, status: 'finalizado' as const, isLocked: false, heldAt: undefined, completedAt: byId.get(o.id) } : o
+            );
+          }
+          ordersRef.current = reconciled;
+          setOrders(reconciled);
+        }
+        if (snapTables && seqRef.current.tables === seqSnapshot.tables) {
+          const soldOrderIds = new Set(pendingSales.map(ps => ps.payload.order.id));
+          const normalizedTables = soldOrderIds.size > 0
+            ? snapTables.map(t => (t.orderId && soldOrderIds.has(t.orderId)) ? { ...t, status: 'available' as const, orderId: undefined } : t)
+            : snapTables;
+          setTables(normalizedTables);
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setLoading(false);
+        }
+      } catch (err) {
+        console.warn('[StoreContext] IDB hydration error:', err);
+      }
+    })();
+
+    return () => { cancelled = true; };
+  }, [offlineFirstEnabled, user?.tenantId, orderOutbox, syncOutbox]);
+
   useEffect(() => {
     if (!userId) { setLoading(false); return; }
     let cancelled = false;
@@ -1166,7 +1393,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     productsRef.current = next;
     setProducts(next);
-    saveLS('izy_products', next);
+    persistSnapshot('catalog_snapshots', 'products', 'izy_products', next);
     saveLS('izy_products_order', next.map(p => p.id));
     saveLS('izy_inactive_products', next.filter(p => p.active === false).map(p => p.id));
     const flavorLimitsMap: Record<string, { flavorRequired: boolean; flavorMin: number | null; flavorMax: number | null; defaultFlavors?: string[] }> = {};
@@ -1182,35 +1409,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     saveLS('izy_product_flavor_limits', flavorLimitsMap);
     syncProducts(prev, next, markPending, user?.tenantId).then(() => notifyCrossTabSync(['products', 'settings'])).catch(e => console.error('[syncProducts]', e));
-  }, [notifyCrossTabSync, markPending, user?.tenantId, user?.tenantSlug]);
+  }, [notifyCrossTabSync, markPending, user?.tenantId, user?.tenantSlug, persistSnapshot]);
 
   const setCategoriesWrapped: typeof setCategories = useCallback((updater) => {
     const prev = categoriesRef.current;
     const next = typeof updater === 'function' ? updater(prev) : updater;
     categoriesRef.current = next;
     setCategories(next);
-    saveLS('izy_categories', next);
+    persistSnapshot('catalog_snapshots', 'categories', 'izy_categories', next);
     saveLS('izy_categories_order', next.map(c => c.id));
     syncCategories(prev, next, markPending, user?.tenantId).then(() => notifyCrossTabSync(['categories', 'settings'])).catch(e => console.error('[syncCategories]', e));
-  }, [notifyCrossTabSync, markPending, user?.tenantId]);
+  }, [notifyCrossTabSync, markPending, user?.tenantId, persistSnapshot]);
 
   const setCustomersWrapped: typeof setCustomers = useCallback((updater) => {
     const prev = customersRef.current;
     const next = typeof updater === 'function' ? updater(prev) : updater;
     customersRef.current = next;
     setCustomers(next);
-    saveLS('izy_customers', next);
+    persistSnapshot('catalog_snapshots', 'customers', 'izy_customers', next);
     syncCustomers(prev, next, markPending).then(() => notifyCrossTabSync(['customers'])).catch(e => console.error('[syncCustomers]', e));
-  }, [notifyCrossTabSync, markPending]);
+  }, [notifyCrossTabSync, markPending, persistSnapshot]);
 
   const setSuppliersWrapped: typeof setSuppliers = useCallback((updater) => {
     const prev = suppliersRef.current;
     const next = typeof updater === 'function' ? updater(prev) : updater;
     suppliersRef.current = next;
     setSuppliers(next);
-    saveLS('izy_suppliers', next);
+    persistSnapshot('catalog_snapshots', 'suppliers', 'izy_suppliers', next);
     syncSuppliers(prev, next, markPending).then(() => notifyCrossTabSync(['suppliers'])).catch(e => console.error('[syncSuppliers]', e));
-  }, [notifyCrossTabSync, markPending]);
+  }, [notifyCrossTabSync, markPending, persistSnapshot]);
 
   const drainOrderOutbox = useCallback((): Promise<void> => {
     if (!orderOutbox) return Promise.resolve();
@@ -1221,13 +1448,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const entry = orderOutbox.list()[0];
         if (!entry) break;
         entry.removedIds.forEach(id => allowItemRemoval(entry.order.id, id));
-        await syncOrders(entry.base ? [entry.base] : [], [entry.order], markPending, clearPending, tenantId,
-          (oldId) => {
-            ordersRef.current = ordersRef.current.filter(o => o.id !== oldId);
-          }, true);
-        orderOutbox.acknowledge(entry);
-        ++seqRef.current.orders;
-        ++seqRef.current.tables;
+        try {
+          await syncOrders(entry.base ? [entry.base] : [], [entry.order], markPending, clearPending, tenantId,
+            (oldId) => {
+              ordersRef.current = ordersRef.current.filter(o => o.id !== oldId);
+            }, true);
+          orderOutbox.acknowledge(entry);
+          ++seqRef.current.orders;
+          ++seqRef.current.tables;
+          refreshOutboxMetrics();
+        } catch (err) {
+          if (offlineFirstEnabled && isPermanentConflictError(err)) {
+            syncOutbox?.moveToDeadLetter({
+              source: 'order',
+              entityId: entry.order.id,
+              reason: err instanceof Error ? err.message : String(err),
+              payload: entry,
+            });
+            orderOutbox.acknowledge(entry);
+            refreshOutboxMetrics();
+            continue;
+          }
+          throw err;
+        }
       }
       setLastSyncError(null);
       notifyCrossTabSync(['tablesAndOrders']);
@@ -1236,10 +1479,234 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     drainingRef.current = work;
     void work.finally(() => { if (drainingRef.current === work) drainingRef.current = null; }).catch(() => undefined);
     return work;
-  }, [orderOutbox, user?.tenantId, markPending, clearPending, notifyCrossTabSync, fetchTablesAndOrders]);
+  }, [orderOutbox, syncOutbox, offlineFirstEnabled, user?.tenantId, markPending, clearPending, notifyCrossTabSync, fetchTablesAndOrders, refreshOutboxMetrics]);
+
+  const deductStock = useCallback(async (items: OrderItem[]) => {
+    for (const item of items) {
+      const qty = item.weight || item.quantity;
+      const { data: prod } = await supabase.from('products').select('stock, control_stock').eq('id', item.productId).single();
+      if (prod && prod.control_stock !== false) {
+        await supabase.from('products').update({ stock: Math.max(0, Number(prod.stock) - qty) }).eq('id', item.productId);
+      }
+    }
+  }, []);
+
+  const syncCustomerLoyaltyAfterSale = useCallback(async (order: Order) => {
+    if (!order.customerId) return;
+    const { data: custData } = await supabase.from('customers').select('*').eq('tenant_id', user?.tenantId || '').eq('id', order.customerId).single();
+    if (!custData) return;
+    const eligibleCount = order.items.filter(item => {
+      const product = productsRef.current.find(p => p.id === item.productId);
+      if (!product || !product.loyaltyEligible) return false;
+      if (product.type === 'weight') return item.weight && item.weight >= 0.3;
+      return true;
+    }).length;
+    const pointsToSubtract = (order.loyaltyRedemptions || 0) * 10;
+    const fiadoAmount = order.paymentSplits && order.paymentSplits.length > 0
+      ? order.paymentSplits.filter(s => s.method === 'fiado').reduce((sum, s) => sum + s.amount, 0)
+      : (order.paymentMethod === 'fiado' ? order.total : 0);
+    await supabase.from('customers').update({
+      credit_balance: Number(custData.credit_balance) + fiadoAmount,
+      loyalty_points: Math.max(0, (custData.loyalty_points || 0) + eligibleCount - pointsToSubtract),
+    }).eq('id', order.customerId);
+  }, [user?.tenantId]);
+
+  const drainSyncOutbox = useCallback((): Promise<void> => {
+    if (!offlineFirstEnabled || !syncOutbox) return drainOrderOutbox();
+    if (syncDrainingRef.current) return syncDrainingRef.current;
+
+    const tenantId = user?.tenantId || tenantIdRef.current;
+    const work = (async () => {
+      setIsSyncingOutbox(true);
+      let drainedAnySale = false;
+      try {
+        await drainOrderOutbox();
+
+        for (;;) {
+          const entry = syncOutbox.list()[0];
+          if (!entry) break;
+          try {
+            if (entry.entity === 'audit_log') {
+              const { error } = await supabase.rpc('log_audit_event', {
+                p_action: entry.payload.action,
+                p_entity_type: entry.payload.entityType,
+                p_entity_id: entry.payload.entityId || null,
+                p_details: (entry.payload.details || {}) as any,
+              });
+              if (error) throw error;
+              syncOutbox.acknowledge(entry.id);
+              refreshOutboxMetrics();
+              continue;
+            }
+
+            if (entry.entity === 'sale') {
+              const { saleId, order, completedAt, stepsDone } = entry.payload;
+              const nextSteps = { ...stepsDone };
+
+              if (!nextSteps.saleInserted) {
+                const { data: existingOrder, error: checkErr } = await supabase
+                  .from('orders')
+                  .select('id')
+                  .eq('id', order.id)
+                  .maybeSingle();
+                if (checkErr) throw checkErr;
+                if (!existingOrder) {
+                  const insertPayload: Record<string, any> = {
+                    id: order.id,
+                    opened_by: order.openedBy || null,
+                    opened_by_name: order.openedByName || null,
+                    items: order.items as any,
+                    total: order.total,
+                    order_type: order.orderType,
+                    status: 'finalizado',
+                    table_number: order.tableNumber || null,
+                    customer_id: order.customerId || null,
+                    customer_name: order.customerName || null,
+                    customer_phone: order.customerPhone || null,
+                    customer_address: order.customerAddress || null,
+                    delivery_fee: order.deliveryFee || null,
+                    delivery_status: (order.orderType === 'delivery' || order.orderType === 'retirada') ? 'finalizado' : (order.deliveryStatus || null),
+                    order_source: order.orderSource || null,
+                    motoboy_name: order.motoboyName || null,
+                    payment_method: order.paymentMethod || null,
+                    payment_splits: order.paymentSplits && order.paymentSplits.length > 0 ? order.paymentSplits as any : null,
+                    discount: order.discount || null,
+                    discount_type: order.discountType || null,
+                    coupon_id: order.couponId || null,
+                    loyalty_redemptions: order.loyaltyRedemptions || null,
+                    completed_at: completedAt,
+                    pickup_person: order.pickupPerson || null,
+                    production_time: order.productionTime || null,
+                    pickup_time: order.pickupTime || null,
+                    pickup_notes: order.pickupNotes || null,
+                    service_fee: order.serviceFee || null,
+                    ...(tenantId ? { tenant_id: tenantId } : {}),
+                  };
+                  const { error: insOrdErr } = await supabase.from('orders').insert(insertPayload as any);
+                  if (insOrdErr && (insOrdErr as any).code !== '23505') throw insOrdErr;
+                }
+
+                const { error: saleErr } = await supabase.from('sales').insert({
+                  id: saleId,
+                  order_id: order.id,
+                  total: order.total,
+                  payment_method: order.paymentMethod!,
+                  customer_id: order.customerId || null,
+                  items: order.items as any,
+                  payment_splits: order.paymentSplits && order.paymentSplits.length > 0 ? order.paymentSplits as any : null,
+                });
+                if (saleErr && (saleErr as any).code !== '23505') throw saleErr;
+                nextSteps.saleInserted = true;
+                entry.payload.stepsDone = nextSteps;
+                syncOutbox.update(entry);
+              }
+
+              if (!nextSteps.orderFinalized) {
+                const orderUpdate: Record<string, any> = {
+                  status: 'finalizado',
+                  completed_at: completedAt,
+                  held_at: null,
+                  total: order.total,
+                  payment_method: order.paymentMethod,
+                  payment_splits: order.paymentSplits && order.paymentSplits.length > 0 ? order.paymentSplits as any : null,
+                  discount: order.discount || null,
+                  discount_type: order.discountType || null,
+                  coupon_id: order.couponId || null,
+                  customer_id: order.customerId || null,
+                  loyalty_redemptions: order.loyaltyRedemptions || null,
+                  service_fee: order.serviceFee || null,
+                };
+                if (order.orderType === 'delivery' || order.orderType === 'retirada') {
+                  orderUpdate.delivery_status = 'finalizado';
+                }
+                await queueOrderWrite(order.id, async () => {
+                  const { error } = await supabase.from('orders').update(orderUpdate as any).eq('id', order.id);
+                  if (error) throw error;
+                });
+                nextSteps.orderFinalized = true;
+                entry.payload.stepsDone = nextSteps;
+                syncOutbox.update(entry);
+              }
+
+              if (!nextSteps.tableReleased && order.tableNumber != null) {
+                const { error: relErr } = await supabase.rpc('release_table' as any, {
+                  _number: order.tableNumber,
+                  _order_id: order.id,
+                } as any);
+                if (relErr) throw relErr;
+                nextSteps.tableReleased = true;
+                entry.payload.stepsDone = nextSteps;
+                syncOutbox.update(entry);
+              }
+
+              if (!nextSteps.stockDeducted) {
+                await deductStock(order.items);
+                nextSteps.stockDeducted = true;
+                entry.payload.stepsDone = nextSteps;
+                syncOutbox.update(entry);
+              }
+
+              if (!nextSteps.customerUpdated && order.customerId) {
+                await syncCustomerLoyaltyAfterSale(order);
+                nextSteps.customerUpdated = true;
+                entry.payload.stepsDone = nextSteps;
+                syncOutbox.update(entry);
+              }
+
+              syncOutbox.acknowledge(entry.id);
+              drainedAnySale = true;
+              refreshOutboxMetrics();
+            }
+          } catch (err) {
+            entry.attempts = (entry.attempts || 0) + 1;
+            entry.lastError = err instanceof Error ? err.message : String(err);
+            syncOutbox.update(entry);
+            if (isPermanentConflictError(err)) {
+              syncOutbox.moveToDeadLetter({
+                source: entry.entity === 'sale' ? 'sale' : 'audit_log',
+                entityId: entry.entity === 'sale' ? entry.payload.order.id : (entry.payload.entityId || entry.id),
+                reason: entry.lastError,
+                payload: entry.payload,
+              });
+              syncOutbox.acknowledge(entry.id);
+              refreshOutboxMetrics();
+              continue;
+            }
+            refreshOutboxMetrics();
+            throw err;
+          }
+        }
+
+        backoffAttemptRef.current = 0;
+        setLastSyncError(null);
+        if (drainedAnySale) {
+          notifyCrossTabSync(['tablesAndOrders', 'sales', 'products', 'customers']);
+          void fetchTablesAndOrders(true);
+          void fetchSales(true);
+        }
+      } finally {
+        setIsSyncingOutbox(false);
+        refreshOutboxMetrics();
+      }
+    })();
+
+    syncDrainingRef.current = work;
+    void work.finally(() => {
+      if (syncDrainingRef.current === work) syncDrainingRef.current = null;
+    }).catch(() => undefined);
+    return work;
+  }, [offlineFirstEnabled, syncOutbox, drainOrderOutbox, user?.tenantId, refreshOutboxMetrics, deductStock, syncCustomerLoyaltyAfterSale, notifyCrossTabSync, fetchTablesAndOrders, fetchSales]);
+
+  const syncNow = useCallback(async () => {
+    if (offlineFirstEnabled) {
+      await drainSyncOutbox();
+      return;
+    }
+    await drainOrderOutbox();
+  }, [offlineFirstEnabled, drainSyncOutbox, drainOrderOutbox]);
 
   useEffect(() => {
-    if (!orderOutbox) return;
+    if (!orderOutbox || offlineFirstEnabled) return;
     const retry = () => {
       if (!navigator.onLine || !orderOutbox.list().length) return;
       void drainOrderOutbox().catch(() => setLastSyncError('Itens salvos neste aparelho. Aguardando conexão para atualizar a mesa nos outros dispositivos.'));
@@ -1248,7 +1715,49 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timer = window.setInterval(retry, 10000);
     window.addEventListener('online', retry);
     return () => { window.clearInterval(timer); window.removeEventListener('online', retry); };
-  }, [orderOutbox, drainOrderOutbox]);
+  }, [orderOutbox, offlineFirstEnabled, drainOrderOutbox]);
+
+  useEffect(() => {
+    if (!offlineFirstEnabled) return;
+    const clearBackoff = () => {
+      if (backoffTimerRef.current != null) {
+        window.clearTimeout(backoffTimerRef.current);
+        backoffTimerRef.current = null;
+      }
+    };
+    const attemptDrain = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const hasPending = (orderOutbox?.list().length ?? 0) + (syncOutbox?.list().length ?? 0) > 0;
+      if (!hasPending) {
+        backoffAttemptRef.current = 0;
+        return;
+      }
+      void drainSyncOutbox().catch(() => {
+        setLastSyncError('Alterações salvas neste aparelho. Aguardando conexão estável para sincronizar.');
+        clearBackoff();
+        const delay = computeBackoffDelayMs(backoffAttemptRef.current++);
+        backoffTimerRef.current = window.setTimeout(attemptDrain, delay);
+      });
+    };
+
+    const onOnline = () => {
+      backoffAttemptRef.current = 0;
+      clearBackoff();
+      attemptDrain();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') attemptDrain();
+    };
+
+    attemptDrain();
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearBackoff();
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [offlineFirstEnabled, orderOutbox, syncOutbox, drainSyncOutbox, realtimeStatus]);
 
   const setOrdersWrapped: typeof setOrders = useCallback((updater) => {
     const prev = ordersRef.current;
@@ -1271,7 +1780,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     ordersRef.current = next;
     setOrders(next);
-    saveLS('izy_orders', next);
+    persistSnapshot('operational_snapshots', 'orders', 'izy_orders', next);
+    refreshOutboxMetrics();
     setLastSyncError(null);
     if (orderOutbox) {
       void syncOrders(prev, prev.filter(o => next.some(n => n.id === o.id)), markPending, clearPending, user?.tenantId)
@@ -1295,7 +1805,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         console.error('[syncOrders]', e);
         setLastSyncError('Não foi possível sincronizar o pedido. Verifique a conexão e tente novamente.');
       });
-  }, [notifyCrossTabSync, markPending, clearPending, user?.tenantId, fetchTablesAndOrders, orderOutbox, drainOrderOutbox]);
+  }, [notifyCrossTabSync, markPending, clearPending, user?.tenantId, fetchTablesAndOrders, orderOutbox, drainOrderOutbox, persistSnapshot, refreshOutboxMetrics]);
 
   const confirmOrderSaved = useCallback(async (order: Order) => {
     if (!orderOutbox) return;
@@ -1318,45 +1828,45 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const next = typeof updater === 'function' ? updater(prev) : updater;
     salesRef.current = next;
     setSales(next);
-    saveLS('izy_sales', next);
+    persistSnapshot('operational_snapshots', 'sales', 'izy_sales', next);
     syncSales(prev, next).then(() => notifyCrossTabSync(['sales'])).catch(e => console.error('[syncSales]', e));
-  }, [notifyCrossTabSync]);
+  }, [notifyCrossTabSync, persistSnapshot]);
 
   const setStockEntriesWrapped: typeof setStockEntries = useCallback((updater) => {
     const prev = stockEntriesRef.current;
     const next = typeof updater === 'function' ? updater(prev) : updater;
     stockEntriesRef.current = next;
     setStockEntries(next);
-    saveLS('izy_stock_entries', next);
+    persistSnapshot('catalog_snapshots', 'stock_entries', 'izy_stock_entries', next);
     syncStockEntries(prev, next).then(() => notifyCrossTabSync(['stockEntries'])).catch(e => console.error('[syncStockEntries]', e));
-  }, [notifyCrossTabSync]);
+  }, [notifyCrossTabSync, persistSnapshot]);
 
   const setTablesWrapped: typeof setTables = useCallback((updater) => {
     const prev = tablesRef.current;
     const next = typeof updater === 'function' ? updater(prev) : updater;
     tablesRef.current = next;
     setTables(next);
-    saveLS('izy_tables', next);
+    persistSnapshot('operational_snapshots', 'tables', 'izy_tables', next);
     syncTables(prev, next, markPending, user?.tenantId).then(() => notifyCrossTabSync(['tablesAndOrders'])).catch(e => console.error('[syncTables]', e));
-  }, [notifyCrossTabSync, markPending, user?.tenantId]);
+  }, [notifyCrossTabSync, markPending, user?.tenantId, persistSnapshot]);
 
   const setCouponsWrapped: typeof setCoupons = useCallback((updater) => {
     const prev = couponsRef.current;
     const next = typeof updater === 'function' ? updater(prev) : updater;
     couponsRef.current = next;
     setCoupons(next);
-    saveLS('izy_coupons', next);
+    persistSnapshot('catalog_snapshots', 'coupons', 'izy_coupons', next);
     syncCoupons(prev, next, markPending).then(() => notifyCrossTabSync(['coupons'])).catch(e => console.error('[syncCoupons]', e));
-  }, [notifyCrossTabSync, markPending]);
+  }, [notifyCrossTabSync, markPending, persistSnapshot]);
 
   const setNoteOptionsWrapped: typeof setNoteOptions = useCallback((updater) => {
     const prev = noteOptionsRef.current;
     const next = typeof updater === 'function' ? updater(prev) : updater;
     noteOptionsRef.current = next;
     setNoteOptions(next);
-    saveLS('izy_note_options', next);
+    persistSnapshot('catalog_snapshots', 'note_options', 'izy_note_options', next);
     syncNoteOptions(prev, next, markPending).then(() => notifyCrossTabSync(['noteOptions'])).catch(e => console.error('[syncNoteOptions]', e));
-  }, [notifyCrossTabSync, markPending]);
+  }, [notifyCrossTabSync, markPending, persistSnapshot]);
 
   const updateTableCount = useCallback(async (count: number) => {
     const validCount = Math.max(5, count);
@@ -1411,7 +1921,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     markPending(orderId);
     setTables(prev => {
       const next = prev.map(t => t.number === tableNumber ? { ...t, status: 'occupied' as const, orderId } : t);
-      saveLS('izy_tables', next);
+      persistSnapshot('operational_snapshots', 'tables', 'izy_tables', next);
       return next;
     });
     try {
@@ -1437,7 +1947,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setTables(prev => {
       const next = prev.map(t => (t.number === tableNumber && (!orderId || !t.orderId || t.orderId === orderId))
         ? { ...t, status: 'available' as const, orderId: undefined } : t);
-      saveLS('izy_tables', next);
+      persistSnapshot('operational_snapshots', 'tables', 'izy_tables', next);
       return next;
     });
     try {
@@ -1488,30 +1998,89 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return { destOrderId: String(r.dest_order || ''), sourceClosed: !!r.source_closed };
   }, [notifyCrossTabSync]);
 
-  const deductStock = useCallback(async (items: OrderItem[]) => {
-    for (const item of items) {
-      const qty = item.weight || item.quantity;
-      const { data: prod } = await supabase.from('products').select('stock, control_stock').eq('id', item.productId).single();
-      if (prod && prod.control_stock !== false) {
-        await supabase.from('products').update({ stock: Math.max(0, Number(prod.stock) - qty) }).eq('id', item.productId);
-      }
-    }
-  }, []);
-
   const completeSale = useCallback(async (order: Order) => {
     markPending(order.id);
     if (order.tableNumber != null) markPending(order.tableNumber);
 
+    const enqueueOfflineSale = () => {
+      if (!syncOutbox) throw new Error('SyncOutbox indisponível');
+      const completedAt = new Date().toISOString();
+      const entry = syncOutbox.enqueueSale(order, completedAt);
+      const finalizedOrder: Order = {
+        ...order,
+        status: 'finalizado',
+        isLocked: false,
+        heldAt: undefined,
+        completedAt,
+      };
+      const hasOrder = ordersRef.current.some(o => o.id === order.id);
+      const nextOrders = hasOrder
+        ? ordersRef.current.map(o => o.id === order.id ? finalizedOrder : o)
+        : [finalizedOrder, ...ordersRef.current];
+      ordersRef.current = nextOrders;
+      setOrders(nextOrders);
+      persistSnapshot('operational_snapshots', 'orders', 'izy_orders', nextOrders);
+
+      if (order.tableNumber != null) {
+        const nextTables = tablesRef.current.map(t =>
+          t.number === order.tableNumber && (!t.orderId || t.orderId === order.id)
+            ? { ...t, status: 'available' as const, orderId: undefined }
+            : t
+        );
+        tablesRef.current = nextTables;
+        setTables(nextTables);
+        persistSnapshot('operational_snapshots', 'tables', 'izy_tables', nextTables);
+      }
+
+      if (!salesRef.current.some(s => s.orderId === order.id)) {
+        const optimisticSale: Sale = {
+          id: entry.payload.saleId,
+          orderId: order.id,
+          total: order.total,
+          paymentMethod: order.paymentMethod!,
+          customerId: order.customerId,
+          date: completedAt,
+          items: order.items,
+          paymentSplits: order.paymentSplits,
+        };
+        const nextSales = [optimisticSale, ...salesRef.current];
+        salesRef.current = nextSales;
+        setSales(nextSales);
+        persistSnapshot('operational_snapshots', 'sales', 'izy_sales', nextSales);
+      }
+
+      clearPending(order.id);
+      if (order.tableNumber != null) clearPending(order.tableNumber);
+      refreshOutboxMetrics();
+      notifyCrossTabSync(['tablesAndOrders', 'sales']);
+      toast.info('Venda salva localmente (modo offline). Será sincronizada automaticamente.');
+    };
+
+    if (offlineFirstEnabled && syncOutbox && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      enqueueOfflineSale();
+      return;
+    }
+
     // 1) Registra a venda (base dos totais do caixa por forma de pagamento).
-    const { error: saleError } = await supabase.from('sales').insert({
-      order_id: order.id,
-      total: order.total,
-      payment_method: order.paymentMethod!,
-      customer_id: order.customerId || null,
-      items: order.items as any,
-      payment_splits: order.paymentSplits && order.paymentSplits.length > 0 ? order.paymentSplits as any : null,
-    });
+    let saleError: unknown = null;
+    try {
+      const res = await supabase.from('sales').insert({
+        order_id: order.id,
+        total: order.total,
+        payment_method: order.paymentMethod!,
+        customer_id: order.customerId || null,
+        items: order.items as any,
+        payment_splits: order.paymentSplits && order.paymentSplits.length > 0 ? order.paymentSplits as any : null,
+      });
+      saleError = res.error;
+    } catch (err) {
+      saleError = err;
+    }
     if (saleError) {
+      if (offlineFirstEnabled && syncOutbox && isNetworkLikeError(saleError)) {
+        enqueueOfflineSale();
+        return;
+      }
       console.error('[completeSale] sale insert error:', saleError);
       clearPending(order.id);
       if (order.tableNumber != null) clearPending(order.tableNumber);
@@ -1567,7 +2136,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
     ordersRef.current = ordersRef.current.map(o => o.id === order.id ? finalizedOrder : o);
     setOrders(ordersRef.current);
-    saveLS('izy_orders', ordersRef.current);
+    persistSnapshot('operational_snapshots', 'orders', 'izy_orders', ordersRef.current);
 
     // 4) Libera a mesa (somente se ela ainda pertence a este pedido).
     if (order.tableNumber != null) {
@@ -1576,31 +2145,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     await deductStock(order.items);
 
-    if (order.customerId) {
-      const { data: custData } = await supabase.from('customers').select('*').eq('tenant_id', user?.tenantId || '').eq('id', order.customerId).single();
-      if (custData) {
-        const eligibleCount = order.items.filter(item => {
-          const product = products.find(p => p.id === item.productId);
-          if (!product || !product.loyaltyEligible) return false;
-          if (product.type === 'weight') return item.weight && item.weight >= 0.3;
-          return true;
-        }).length;
-
-        const pointsToSubtract = (order.loyaltyRedemptions || 0) * 10;
-        const fiadoAmount = order.paymentSplits && order.paymentSplits.length > 0
-          ? order.paymentSplits.filter(s => s.method === 'fiado').reduce((sum, s) => sum + s.amount, 0)
-          : (order.paymentMethod === 'fiado' ? order.total : 0);
-
-        await supabase.from('customers').update({
-          credit_balance: Number(custData.credit_balance) + fiadoAmount,
-          loyalty_points: Math.max(0, (custData.loyalty_points || 0) + eligibleCount - pointsToSubtract),
-        }).eq('id', order.customerId);
-      }
-    }
+    await syncCustomerLoyaltyAfterSale(order);
 
     clearPending(order.id);
     notifyCrossTabSync(['tablesAndOrders', 'sales', 'products', 'customers']);
-  }, [deductStock, products, freeTable, markPending, clearPending, notifyCrossTabSync]);
+  }, [deductStock, syncCustomerLoyaltyAfterSale, freeTable, markPending, clearPending, notifyCrossTabSync, offlineFirstEnabled, syncOutbox, persistSnapshot, refreshOutboxMetrics]);
 
 
   return (
@@ -1614,7 +2163,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       printSettings, setPrintSettings,
       occupyTable, freeTable, moveOrderTable, transferOrderItems,
       completeSale, deductStock, getCategoryById, updateTableCount, isCashRegisterOpen, loading,
-       realtimeStatus, lastRealtimeEventTime, realtimeEventCounts, lastSyncError, fetchAll,
+      realtimeStatus, lastRealtimeEventTime, realtimeEventCounts, lastSyncError, fetchAll,
+      offlineFirstEnabled, isOnline, pendingSyncCount, deadLetterCount, isSyncingOutbox, pendingOrderIds, syncNow,
     }}>
       {children}
     </StoreContext.Provider>

@@ -25,6 +25,7 @@ import { DollarSign, Lock, Unlock, History, Plus, Minus, ArrowDownCircle, ArrowU
 import { toast } from 'sonner';
 import { Skeleton } from '@/components/ui/skeleton';
 import { parseBRLInput } from '@/lib/utils';
+import { canCloseCashRegister } from '@/lib/sync-outbox';
 
 interface CashMovement {
   id: string;
@@ -54,7 +55,8 @@ function fmt(v: number) {
 
 export default function Caixa() {
   const { user, isAdmin } = useAuth();
-  const { orders } = useStore();
+  const { orders, offlineFirstEnabled, isOnline, pendingSyncCount, isSyncingOutbox, syncNow } = useStore();
+  const closeGuard = canCloseCashRegister({ offlineFirstEnabled, isOnline, pendingSyncCount });
   const { permissions } = useAttendantPermissions();
   const [currentRegister, setCurrentRegister] = useState<CashRegister | null>(null);
   const [loading, setLoading] = useState(true);
@@ -184,6 +186,10 @@ export default function Caixa() {
   }
 
   async function checkPendingBeforeClose() {
+    if (!closeGuard.allowed) {
+      toast.error(closeGuard.reason || 'Sincronize as pendências antes de fechar o caixa.');
+      return;
+    }
     // Reseta o estado antes de decidir
     setHasPendingItems(false);
     setPendingOrdersCount(0);
@@ -267,6 +273,10 @@ export default function Caixa() {
 
   async function doClose() {
     if (!currentRegister) return;
+    if (!closeGuard.allowed) {
+      toast.error(closeGuard.reason || 'Sincronize as pendências antes de fechar o caixa.');
+      return;
+    }
 
     const openedAt = new Date(currentRegister.openedAt);
     const now = new Date();
@@ -627,7 +637,27 @@ export default function Caixa() {
               </div>
             )}
 
-            <Button onClick={checkPendingBeforeClose} variant="destructive" className="w-full gap-2">
+            {offlineFirstEnabled && !closeGuard.allowed && (
+              <Alert variant="destructive">
+                <AlertTriangle className="h-4 w-4" />
+                <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{closeGuard.reason}</span>
+                  {isOnline && pendingSyncCount > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isSyncingOutbox}
+                      onClick={() => void syncNow().catch(() => undefined)}
+                    >
+                      {isSyncingOutbox ? 'Sincronizando...' : 'Sincronizar agora'}
+                    </Button>
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+
+            <Button onClick={checkPendingBeforeClose} variant="destructive" disabled={!closeGuard.allowed} className="w-full gap-2">
               <Lock className="h-4 w-4" /> Fechar Caixa
             </Button>
           </CardContent>

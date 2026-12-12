@@ -78,6 +78,9 @@ function saveLocalMasterHash(tenantId: string, hash: string) {
  */
 export async function getTenantMasterPasswordHash(tenantId?: string | null): Promise<string | null> {
   if (!tenantId) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return getLocalMasterHash(tenantId);
+  }
 
   try {
     const { data, error } = await supabase

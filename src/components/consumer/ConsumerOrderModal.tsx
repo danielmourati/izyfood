@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useEscapeLayer } from '@/lib/escape-stack';
 import { computeServiceFee } from '@/lib/utils';
+import { usesDurableOrderOutbox } from '@/lib/offline-feature';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -226,7 +227,7 @@ export function ConsumerOrderModal({
         openedByName: remote.openedByName || prev.openedByName,
       } : prev));
     }
-    if (user?.tenantSlug === 'zezinho' && JSON.stringify(remote.items) !== JSON.stringify(currentOrder.items)) {
+    if (usesDurableOrderOutbox(user?.tenantSlug) && JSON.stringify(remote.items) !== JSON.stringify(currentOrder.items)) {
       setCurrentOrder(prev => prev ? { ...prev, items: remote.items, total: remote.total } : prev);
     }
   }, [open, storeOrders, currentOrder?.id, currentOrder?.openedBy, currentOrder?.openedByName, isLocked, user?.tenantSlug]);
@@ -924,7 +925,7 @@ export function ConsumerOrderModal({
   };
 
   const handlePrintKitchenNew = async () => {
-    if (user?.tenantSlug === 'zezinho') {
+    if (usesDurableOrderOutbox(user?.tenantSlug)) {
       setPrintMenuOpen(false);
       await handleEnviarOrder();
       return;

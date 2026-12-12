@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
+import { isOfflineFirstEnabled } from '@/lib/offline-feature';
 
 export interface AttendantPermissions {
   manage_categories: boolean;
@@ -55,10 +56,43 @@ function mapRow(data: any): AttendantPermissions {
   return out;
 }
 
+function permsCacheKey(tenantId: string, userId: string): string {
+  return `izy_attendant_perms:${tenantId}:${userId}`;
+}
+
+function readCachedPermissions(tenantId?: string, userId?: string): AttendantPermissions | null {
+  if (typeof window === 'undefined' || !tenantId || !userId) return null;
+  try {
+    const raw = localStorage.getItem(permsCacheKey(tenantId, userId));
+    if (!raw) return null;
+    return mapRow(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedPermissions(tenantId?: string, userId?: string, perms?: AttendantPermissions) {
+  if (typeof window === 'undefined' || !tenantId || !userId || !perms) return;
+  try {
+    localStorage.setItem(permsCacheKey(tenantId, userId), JSON.stringify(perms));
+  } catch { }
+}
+
 export function useAttendantPermissions() {
   const { user, isAdmin } = useAuth();
-  const [permissions, setPermissions] = useState<AttendantPermissions>(defaultPermissions);
-  const [loading, setLoading] = useState(true);
+  const offlineFirst = isOfflineFirstEnabled(user?.tenantSlug);
+  const [permissions, setPermissions] = useState<AttendantPermissions>(() => {
+    if (user && !isAdmin && isOfflineFirstEnabled(user.tenantSlug)) {
+      return readCachedPermissions(user.tenantId, user.id) || defaultPermissions;
+    }
+    return defaultPermissions;
+  });
+  const [loading, setLoading] = useState(() => {
+    if (user && !isAdmin && isOfflineFirstEnabled(user.tenantSlug)) {
+      return !readCachedPermissions(user.tenantId, user.id);
+    }
+    return true;
+  });
 
   useEffect(() => {
     if (!user) {
@@ -74,18 +108,42 @@ export function useAttendantPermissions() {
     }
 
     let cancelled = false;
+    const cached = offlineFirst ? readCachedPermissions(user.tenantId, user.id) : null;
+    if (cached) {
+      setPermissions(cached);
+      setLoading(false);
+    }
 
     const fetchPermissions = async () => {
-      const { data } = await supabase
-        .from('attendant_permissions')
-        .select('*')
-        .eq('user_id', user.id)
-        .limit(1)
-        .maybeSingle();
+      if (offlineFirst && typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (!cancelled) setLoading(false);
+        return;
+      }
+      try {
+        const { data, error } = await supabase
+          .from('attendant_permissions')
+          .select('*')
+          .eq('user_id', user.id)
+          .limit(1)
+          .maybeSingle();
 
-      if (!cancelled) {
-        setPermissions(data ? mapRow(data) : defaultPermissions);
-        setLoading(false);
+        if (!cancelled) {
+          if (error) {
+            if (!cached) setPermissions(defaultPermissions);
+          } else {
+            const mapped = data ? mapRow(data) : defaultPermissions;
+            setPermissions(mapped);
+            if (offlineFirst && data) {
+              writeCachedPermissions(user.tenantId, user.id, mapped);
+            }
+          }
+          setLoading(false);
+        }
+      } catch {
+        if (!cancelled) {
+          if (!cached) setPermissions(defaultPermissions);
+          setLoading(false);
+        }
       }
     };
 
@@ -107,7 +165,9 @@ export function useAttendantPermissions() {
           if (payload.eventType === 'DELETE') {
             setPermissions(defaultPermissions);
           } else {
-            setPermissions(mapRow(payload.new));
+            const mapped = mapRow(payload.new);
+            setPermissions(mapped);
+            if (offlineFirst) writeCachedPermissions(user.tenantId, user.id, mapped);
           }
         }
       )
@@ -117,7 +177,7 @@ export function useAttendantPermissions() {
       cancelled = true;
       supabase.removeChannel(channel);
     };
-  }, [user?.id, isAdmin]);
+  }, [user?.id, user?.tenantId, isAdmin, offlineFirst]);
 
   return { permissions, loading };
 }
