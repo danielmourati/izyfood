@@ -42,10 +42,12 @@ import {
   buildOrderReceipt,
   buildBillReceipt,
   buildCashCloseReceipt,
+  buildVoucherBatchReceipt,
   buildEncodingTestReceipt,
   buildEncodingVerificationReceipt,
   fetchPrintSettings,
   receiptColumnsForWidth,
+  type VoucherReceiptData,
 } from '@/lib/escpos';
 import type { PrintSettings } from '@/lib/escpos';
 
@@ -692,6 +694,28 @@ export function usePrinter() {
     return { ok: true, channel };
   };
 
+  const printVouchers = async (
+    vouchers: VoucherReceiptData[],
+    options?: { force?: boolean; sector?: string; beforeDispatch?: () => Promise<void> },
+  ): Promise<PrintResult> => {
+    if (!vouchers || vouchers.length === 0) return { ok: true };
+    if (shouldQueue(options)) {
+      return enqueuePrintJob('voucher', { vouchers, count: vouchers.length });
+    }
+    if (!enablePrinterDevice && !options?.force) {
+      console.info('[printVouchers] Opção por usar impressora desativada neste dispositivo. Ignorando.');
+      return { ok: false, reason: PRINT_DISABLED_REASON };
+    }
+    const sector = options?.sector || 'recibo';
+    const targetPrinter = getPrinterForSector(sector);
+    const targetPaperWidth = targetPrinter?.paper_width || paperWidth;
+    const ps = await resolvePrintSettings(user?.tenantId);
+    const escpos = buildVoucherBatchReceipt(vouchers, targetPaperWidth, ps, targetPrinter?.char_encoding);
+    const html = buildVoucherBatchHtml(vouchers, ps, targetPaperWidth);
+    const channel = await sendToPrinter(escpos, html, `Fichas (${vouchers.length})`, { ...options, targetPrinter, sector });
+    return { ok: true, channel };
+  };
+
   /** Prints the calibration page with every character table, numbered. */
   const printEncodingTest = async (sector?: string, expandedEncoding?: string, verify = false): Promise<PrintResult> => {
     const targetPrinter = getPrinterForSector(sector);
@@ -752,6 +776,7 @@ export function usePrinter() {
     printOrder,
     printBill,
     printCashClose,
+    printVouchers,
     printTest,
     printEncodingTest,
     printHostEnabled,
@@ -780,4 +805,8 @@ export function buildBillHtml(bill: any, ps: PrintSettings = {}, paperWidth = 80
 
 export function buildCashCloseHtml(data: any, paperWidth = 80): string {
   return receiptHtml(buildCashCloseReceipt(data, paperWidth, 'utf8'), receiptColumnsForWidth(paperWidth));
+}
+
+export function buildVoucherBatchHtml(vouchers: VoucherReceiptData[], ps: PrintSettings = {}, paperWidth = 80): string {
+  return receiptHtml(buildVoucherBatchReceipt(vouchers, paperWidth, ps, 'utf8'), receiptColumnsForWidth(paperWidth));
 }

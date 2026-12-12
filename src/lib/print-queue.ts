@@ -4,7 +4,7 @@
  */
 import { supabase } from '@/integrations/supabase/client';
 
-export type PrintJobKind = 'order' | 'bill' | 'cash_close' | 'test';
+export type PrintJobKind = 'order' | 'bill' | 'cash_close' | 'test' | 'voucher';
 export type PrintJobStatus = 'pending' | 'printing' | 'done' | 'error';
 
 export interface PrintJob {
@@ -51,6 +51,7 @@ export const printJobKindLabels: Record<PrintJobKind, string> = {
   bill: 'Conta do cliente',
   cash_close: 'Fechamento de caixa',
   test: 'Teste de impressão',
+  voucher: 'Fichas de consumação',
 };
 
 export const printJobStatusLabels: Record<PrintJobStatus, string> = {

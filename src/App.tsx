@@ -9,6 +9,7 @@ import { useAttendantPermissions, AttendantPermissions } from "@/hooks/use-atten
 import { Layout } from "@/components/Layout";
 import Login from "./pages/Login";
 import Balcao from "./pages/Balcao";
+import Fichas from "./pages/Fichas";
 import Home from "./pages/Home";
 import Mesas from "./pages/Mesas";
 import Pedidos from "./pages/Pedidos";
@@ -25,6 +26,7 @@ import NotFound from "./pages/NotFound";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { TenantGate } from "@/components/TenantGate";
+import { isVouchersEnabled } from "@/lib/voucher-feature";
 
 const queryClient = new QueryClient();
 
@@ -80,6 +82,14 @@ function TenantRoutes() {
         <Route path="/mesas" element={<ProtectedRoute adminOnly permissionKey="manage_tables"><Mesas /></ProtectedRoute>} />
         <Route path="/login" element={<Navigate to={user?.role === 'superadmin' ? '/superadmin' : `/${slug}`} replace />} />
         <Route path="/balcao" element={<ProtectedRoute adminOnly permissionKey="use_counter"><Balcao /></ProtectedRoute>} />
+        <Route
+          path="/fichas"
+          element={
+            <ProtectedRoute adminOnly permissionKey="use_counter">
+              {isVouchersEnabled(user?.tenantSlug) ? <Fichas /> : <Navigate to={`/${slug}`} replace />}
+            </ProtectedRoute>
+          }
+        />
         <Route path="/pdv" element={<Navigate to={`/${slug}`} replace />} />
         <Route path="/pedidos" element={<ProtectedRoute adminOnly permissionKey="view_orders_history"><Pedidos /></ProtectedRoute>} />
         <Route path="/caixa" element={<ProtectedRoute adminOnly permissionKey="view_cash_register"><Caixa /></ProtectedRoute>} />

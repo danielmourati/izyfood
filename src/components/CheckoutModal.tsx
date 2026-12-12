@@ -32,7 +32,9 @@ interface CheckoutModalProps {
   onClose: () => void;
   order: Order | null;
   selectedCustomerId?: string | null;
-  onComplete: () => void;
+  onComplete: (finalizedOrder?: Order) => void | Promise<void>;
+  beforeCompleteSale?: (finalOrder: Order) => Promise<void>;
+  suppressDefaultBillPrint?: boolean;
 }
 
 type SubModalType = 'list' | 'dinheiro' | 'cartao' | 'fiado' | 'pix';
@@ -47,7 +49,15 @@ const paymentMethodsConfig: { key: PaymentMethod; cardSubtype?: 'credito' | 'deb
   { key: 'fiado', shortcut: 'F', label: 'Fiado', icon: Wallet },
 ];
 
-export function CheckoutModal({ open, onClose, order, selectedCustomerId, onComplete }: CheckoutModalProps) {
+export function CheckoutModal({
+  open,
+  onClose,
+  order,
+  selectedCustomerId,
+  onComplete,
+  beforeCompleteSale,
+  suppressDefaultBillPrint = false,
+}: CheckoutModalProps) {
   const navigate = useTenantNavigate();
   const { completeSale, customers, setCustomers, coupons, products, isCashRegisterOpen, settings, setOrders, orders: storeOrders } = useStore();
   const { user } = useAuth();
@@ -384,6 +394,9 @@ export function CheckoutModal({ open, onClose, order, selectedCustomerId, onComp
 
     setFinalizing(true);
     try {
+      if (beforeCompleteSale) {
+        await beforeCompleteSale(finalOrder);
+      }
       await completeSale(finalOrder);
     } catch (err) {
       console.error('[CheckoutModal] completeSale error:', err);
@@ -391,7 +404,7 @@ export function CheckoutModal({ open, onClose, order, selectedCustomerId, onComp
       setFinalizing(false);
       return;
     }
-    if (printAfter) {
+    if (printAfter && !suppressDefaultBillPrint) {
       try {
         const cash = splits.filter(s => s.method === 'dinheiro').reduce((a, s) => a + s.amount, 0);
         const given = parseBRLInput(cashGiven) || 0;
@@ -408,7 +421,7 @@ export function CheckoutModal({ open, onClose, order, selectedCustomerId, onComp
     setCashGiven('');
     setDiscountValue('');
     setAppliedCoupon(null);
-    onComplete();
+    await onComplete(finalOrder);
     onClose();
   };
 

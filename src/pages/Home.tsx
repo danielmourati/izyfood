@@ -10,9 +10,10 @@ import {
 } from '@/components/ui/accordion';
 import {
   Utensils, Store, Bike, ShoppingBag, ClipboardList, DollarSign,
-  Package, Boxes, Users, BarChart3, Settings, Lock, Unlock, ChevronRight,
+  Package, Boxes, Users, BarChart3, Settings, Lock, Unlock, ChevronRight, Ticket,
 } from 'lucide-react';
 import { TenantUnitBadge } from '@/components/TenantUnitBadge';
+import { isVouchersEnabled } from '@/lib/voucher-feature';
 
 type SectionColor = 'vendas' | 'cadastros' | 'gestao';
 
@@ -136,7 +137,14 @@ const Home: React.FC = () => {
   const vendas: Shortcut[] = [
     { key: 'mesa', label: 'Mesa', icon: Utensils, to: '/mesas', show: true },
     { key: 'balcao', label: 'Balcão', icon: Store, to: '/balcao', show: true },
-  ];
+    {
+      key: 'fichas',
+      label: 'Fichas',
+      icon: Ticket,
+      to: '/fichas',
+      show: isVouchersEnabled(user?.tenantSlug) && (isAdmin || !!permissions.use_counter),
+    },
+  ].filter(s => s.show);
 
   // Outros atalhos (escondidos em sanfona)
   const moreSections: { title: string; color: SectionColor; items: Shortcut[] }[] = [

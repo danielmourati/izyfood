@@ -1,5 +1,5 @@
 import {
-  ShoppingCart, Grid3X3, ClipboardList, Users, Package, BarChart3, UtensilsCrossed, Settings, DollarSign, LogOut, User as UserIcon, Home as HomeIcon, Shield, Menu, Sun, Moon, Layers
+  ShoppingCart, Grid3X3, ClipboardList, Users, Package, BarChart3, UtensilsCrossed, Settings, DollarSign, LogOut, User as UserIcon, Home as HomeIcon, Shield, Menu, Sun, Moon, Layers, Ticket
 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -26,6 +26,7 @@ import {
   getTenantUnitLabel,
   normalizeTenantUnitType,
 } from '@/lib/tenant-unit';
+import { isVouchersEnabled } from '@/lib/voucher-feature';
 
 import type { AttendantPermissions } from '@/hooks/use-attendant-permissions';
 
@@ -37,12 +38,14 @@ interface NavItem {
   icon: React.ElementType;
   adminOnly: boolean;
   permissionKey?: PermissionKey;
+  vouchersOnly?: boolean;
 }
 
 const navItems: NavItem[] = [
   { title: 'Início', path: '', icon: HomeIcon, adminOnly: false },
   { title: 'Mesas', path: '/mesas', icon: Grid3X3, adminOnly: true, permissionKey: 'manage_tables' },
   { title: 'Balcão', path: '/balcao', icon: ShoppingCart, adminOnly: true, permissionKey: 'use_counter' },
+  { title: 'Fichas', path: '/fichas', icon: Ticket, adminOnly: true, permissionKey: 'use_counter', vouchersOnly: true },
   { title: 'Pedidos', path: '/pedidos', icon: ClipboardList, adminOnly: true, permissionKey: 'view_orders_history' },
   { title: 'Caixa', path: '/caixa', icon: DollarSign, adminOnly: true, permissionKey: 'view_cash_register' },
   { title: 'Clientes', path: '/clientes', icon: Users, adminOnly: true, permissionKey: 'manage_customers' },
@@ -108,6 +111,7 @@ export function AppSidebar() {
   }, [user?.tenantId]);
 
   const items = navItems.filter(item => {
+    if (item.vouchersOnly && !isVouchersEnabled(slug)) return false;
     if (isAdmin) return true;
     if (!item.adminOnly) return true;
     if (item.permissionKey) return permissions[item.permissionKey];

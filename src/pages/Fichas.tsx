@@ -1,0 +1,700 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Ticket, Search, Plus, Minus, Trash2, Printer, CheckCircle2, RefreshCw, Scissors, ShoppingBag, History } from 'lucide-react';
+import { toast } from 'sonner';
+import { useAuth } from '@/contexts/AuthContext';
+import { useStore } from '@/contexts/StoreContext';
+import { usePrinter, NO_PRINT_HOST_MESSAGE, PRINT_QUEUED_MESSAGE } from '@/hooks/use-printer';
+import { supabase } from '@/integrations/supabase/client';
+import { CheckoutModal } from '@/components/CheckoutModal';
+import { MasterPasswordConfirmModal } from '@/components/MasterPasswordConfirmModal';
+import { hasTenantMasterPassword } from '@/lib/master-password';
+import { logAudit } from '@/lib/audit';
+import { fmt } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Switch } from '@/components/ui/switch';
+import { Label } from '@/components/ui/label';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import type { Order, OrderItem, Product } from '@/types';
+import {
+  type ConsumptionVoucher,
+  type VoucherCartItem,
+  type VoucherStatus,
+  expandCartToVouchers,
+  fetchVouchersHistory,
+  incrementVouchersReprint,
+  insertVouchersBatch,
+  sortCategoriesForVouchers,
+  updateVoucherStatus,
+  voucherToReceiptData,
+} from '@/lib/vouchers';
+
+const STATUS_BADGE: Record<VoucherStatus, { label: string; variant: 'default' | 'secondary' | 'destructive' | 'outline' }> = {
+  emitida: { label: 'Emitida', variant: 'default' },
+  consumida: { label: 'Consumida', variant: 'secondary' },
+  cancelada: { label: 'Cancelada', variant: 'destructive' },
+};
+
+export default function Fichas() {
+  const { user, isAdmin } = useAuth();
+  const { products, categories } = useStore();
+  const { printVouchers, printBill } = usePrinter();
+
+  const [activeTab, setActiveTab] = useState<'emitir' | 'historico'>('emitir');
+  const [search, setSearch] = useState('');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
+  const [cart, setCart] = useState<VoucherCartItem[]>([]);
+  const [alsoPrintSummary, setAlsoPrintSummary] = useState(false);
+
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [draftOrder, setDraftOrder] = useState<Order | null>(null);
+
+  const [history, setHistory] = useState<ConsumptionVoucher[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historySearch, setHistorySearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | VoucherStatus>('all');
+  const [reprintTarget, setReprintTarget] = useState<ConsumptionVoucher[] | null>(null);
+  const [reprintRequirePassword, setReprintRequirePassword] = useState(false);
+
+  const loadHistory = useCallback(async () => {
+    if (!user?.tenantId) return;
+    setLoadingHistory(true);
+    try {
+      const rows = await fetchVouchersHistory(user.tenantId, 300);
+      setHistory(rows);
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, [user?.tenantId]);
+
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
+
+  const orderedCategories = useMemo(() => sortCategoriesForVouchers(categories), [categories]);
+
+  const filteredProducts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return products.filter(p => {
+      if (p.active === false) return false;
+      if (selectedCategoryId !== 'all' && p.categoryId !== selectedCategoryId) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.searchCode || '').toLowerCase().includes(q) ||
+        (p.description || '').toLowerCase().includes(q)
+      );
+    });
+  }, [products, selectedCategoryId, search]);
+
+  const totalVouchersCount = useMemo(
+    () => cart.reduce((sum, item) => sum + item.quantity, 0),
+    [cart],
+  );
+  const totalAmount = useMemo(
+    () => cart.reduce((sum, item) => sum + Number(item.product.price) * item.quantity, 0),
+    [cart],
+  );
+
+  const addQuantity = (product: Product, delta: number) => {
+    if (delta <= 0) return;
+    setCart(prev => {
+      const idx = prev.findIndex(c => c.product.id === product.id);
+      if (idx === -1) return [...prev, { product, quantity: delta }];
+      return prev.map((c, i) => (i === idx ? { ...c, quantity: c.quantity + delta } : c));
+    });
+  };
+
+  const setItemQuantity = (productId: string, rawQty: number) => {
+    const qty = Math.floor(rawQty);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setCart(prev => prev.filter(c => c.product.id !== productId));
+      return;
+    }
+    setCart(prev => prev.map(c => (c.product.id === productId ? { ...c, quantity: qty } : c)));
+  };
+
+  const removeFromCart = (productId: string) => {
+    setCart(prev => prev.filter(c => c.product.id !== productId));
+  };
+
+  const handleOpenCheckout = () => {
+    if (!user?.tenantId || cart.length === 0) return;
+    const orderItems: OrderItem[] = cart.map(c => ({
+      id: crypto.randomUUID(),
+      productId: c.product.id,
+      name: c.product.name,
+      price: Number(c.product.price),
+      quantity: c.quantity,
+      subtotal: Number(c.product.price) * c.quantity,
+      addedBy: user.id,
+      addedByName: user.name,
+      printed: true,
+    }));
+
+    setDraftOrder({
+      id: crypto.randomUUID(),
+      openedBy: user.id,
+      openedByName: user.name,
+      items: orderItems,
+      total: totalAmount,
+      orderType: 'balcao',
+      status: 'aberto',
+      pickupNotes: `Fichas de consumação (${totalVouchersCount})`,
+      createdAt: new Date().toISOString(),
+    });
+    setCheckoutOpen(true);
+  };
+
+  const handleBeforeCompleteSale = async (finalOrder: Order) => {
+    if (!user?.tenantId) throw new Error('Loja não identificada.');
+    const payload: Record<string, unknown> = {
+      id: finalOrder.id,
+      tenant_id: user.tenantId,
+      opened_by: finalOrder.openedBy || user.id,
+      opened_by_name: finalOrder.openedByName || user.name,
+      items: finalOrder.items,
+      total: finalOrder.total,
+      order_type: 'balcao',
+      status: 'aberto',
+      pickup_notes: finalOrder.pickupNotes || `Fichas de consumação (${totalVouchersCount})`,
+    };
+    const { error } = await supabase.from('orders').insert(payload as any);
+    if (error && (error as any).code !== '23505') {
+      throw error;
+    }
+  };
+
+  const handleCheckoutComplete = async (finalizedOrder?: Order) => {
+    if (!user?.tenantId || !finalizedOrder) return;
+    const cartSnapshot = [...cart];
+
+    let saleId: string | null = null;
+    try {
+      const { data: saleRow } = await supabase
+        .from('sales')
+        .select('id')
+        .eq('order_id', finalizedOrder.id)
+        .order('date', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      saleId = (saleRow as any)?.id ?? null;
+    } catch { }
+
+    const vouchers = expandCartToVouchers({
+      tenantId: user.tenantId,
+      orderId: finalizedOrder.id,
+      saleId,
+      items: cartSnapshot,
+      issuedBy: user.id,
+      issuedByName: user.name,
+      issuedAt: finalizedOrder.completedAt || new Date().toISOString(),
+    });
+
+    const { persistedInDb } = await insertVouchersBatch(user.tenantId, vouchers);
+    if (!persistedInDb) {
+      toast.warning('Fichas geradas localmente; verifique se a tabela consumption_vouchers foi aplicada no banco.');
+    }
+
+    const receipts = vouchers.map(v => voucherToReceiptData(v));
+    try {
+      const printRes = await printVouchers(receipts);
+      if (printRes?.queued) {
+        toast.success(printRes.hostOnline === false ? NO_PRINT_HOST_MESSAGE : PRINT_QUEUED_MESSAGE);
+      } else if (printRes?.ok === false) {
+        toast.warning(`Pagamento registrado, mas a impressão falhou: ${printRes.reason || 'verifique a impressora'}. Você pode reimprimir na aba Histórico.`);
+      } else {
+        toast.success(`${vouchers.length} ficha(s) gerada(s) e enviada(s) para impressão com corte individual!`);
+      }
+    } catch (err: any) {
+      toast.warning(`Pagamento registrado, mas falhou ao imprimir fichas: ${err?.message || 'erro de impressora'}`);
+    }
+
+    if (alsoPrintSummary) {
+      try {
+        await printBill(finalizedOrder);
+      } catch { }
+    }
+
+    void logAudit({
+      userId: user.id,
+      userName: user.name,
+      action: 'issue_vouchers',
+      entityType: 'consumption_voucher',
+      entityId: vouchers[0]?.batchId,
+      details: {
+        order_id: finalizedOrder.id,
+        quantidade_fichas: vouchers.length,
+        total: finalizedOrder.total,
+        itens: cartSnapshot.map(c => `${c.quantity}x ${c.product.name}`),
+      },
+    });
+
+    setCart([]);
+    setDraftOrder(null);
+    void loadHistory();
+  };
+
+  const requestReprint = async (targets: ConsumptionVoucher[]) => {
+    if (!user?.tenantId || targets.length === 0) return;
+    const hasMaster = await hasTenantMasterPassword(user.tenantId);
+    if (hasMaster && !isAdmin) {
+      setReprintRequirePassword(true);
+      setReprintTarget(targets);
+      return;
+    }
+    setReprintRequirePassword(false);
+    setReprintTarget(targets);
+  };
+
+  const executeReprint = async (payload: { reason: string; authorizedByPassword: boolean }) => {
+    if (!user?.tenantId || !reprintTarget || reprintTarget.length === 0) return;
+    const targets = reprintTarget;
+    setReprintTarget(null);
+
+    try {
+      const receipts = targets.map(v => voucherToReceiptData(v, { isReprint: true }));
+      const res = await printVouchers(receipts);
+      if (res?.ok === false && !res?.queued) {
+        toast.error(res.reason || 'Não foi possível reimprimir as fichas.');
+        return;
+      }
+      await incrementVouchersReprint(user.tenantId, targets);
+      void logAudit({
+        userId: user.id,
+        userName: user.name,
+        action: 'reprint_voucher',
+        entityType: 'consumption_voucher',
+        entityId: targets.length === 1 ? targets[0].id : targets[0].batchId,
+        details: {
+          quantidade: targets.length,
+          codigos: targets.map(t => t.code),
+          motivo: payload.reason,
+          autorizado_por_senha_mestra: payload.authorizedByPassword,
+        },
+      });
+      toast.success(
+        res?.queued
+          ? `Reimpressão de ${targets.length} ficha(s) enviada para o caixa.`
+          : `${targets.length} ficha(s) reimpressa(s) com sucesso!`,
+      );
+      void loadHistory();
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao reimprimir fichas.');
+    }
+  };
+
+  const handleRedeemVoucher = async (voucher: ConsumptionVoucher) => {
+    if (!user?.tenantId || voucher.status !== 'emitida') return;
+    await updateVoucherStatus(user.tenantId, voucher.id, 'consumida');
+    void logAudit({
+      userId: user.id,
+      userName: user.name,
+      action: 'redeem_voucher',
+      entityType: 'consumption_voucher',
+      entityId: voucher.id,
+      details: { codigo: voucher.code, produto: voucher.productName },
+    });
+    toast.success(`Ficha ${voucher.code} marcada como consumida.`);
+    void loadHistory();
+  };
+
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return history.filter(v => {
+      if (statusFilter !== 'all' && v.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        v.code.toLowerCase().includes(q) ||
+        v.productName.toLowerCase().includes(q) ||
+        (v.issuedByName || '').toLowerCase().includes(q)
+      );
+    });
+  }, [history, historySearch, statusFilter]);
+
+  const groupedBatches = useMemo(() => {
+    const map = new Map<string, ConsumptionVoucher[]>();
+    for (const v of filteredHistory) {
+      const list = map.get(v.batchId) || [];
+      list.push(v);
+      map.set(v.batchId, list);
+    }
+    return [...map.entries()].map(([batchId, vouchers]) => ({
+      batchId,
+      vouchers,
+      issuedAt: vouchers[0].issuedAt,
+      issuedByName: vouchers[0].issuedByName || 'Caixa',
+      totalValue: vouchers.reduce((s, v) => s + v.unitPrice, 0),
+    }));
+  }, [filteredHistory]);
+
+  return (
+    <div className="h-full overflow-y-auto p-4 md:p-6 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold flex items-center gap-2">
+            <Ticket className="h-6 w-6 text-primary" />
+            Fichas de Consumação
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Venda antecipada com impressão individualizada e corte automático a cada ficha.
+          </p>
+        </div>
+      </div>
+
+      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'emitir' | 'historico')} className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="emitir" className="gap-1.5">
+            <ShoppingBag className="h-4 w-4" /> Emitir Fichas
+          </TabsTrigger>
+          <TabsTrigger value="historico" className="gap-1.5">
+            <History className="h-4 w-4" /> Histórico & Reimpressão ({history.length})
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="emitir" className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Seleção de Produtos */}
+            <div className="lg:col-span-7 xl:col-span-8 space-y-3">
+              <div className="relative">
+                <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Buscar cerveja, drink, dose, petisco..."
+                  className="pl-9"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={selectedCategoryId === 'all' ? 'default' : 'outline'}
+                  onClick={() => setSelectedCategoryId('all')}
+                  className="h-7 text-xs"
+                >
+                  Todas
+                </Button>
+                {orderedCategories.map(cat => (
+                  <Button
+                    key={cat.id}
+                    type="button"
+                    size="sm"
+                    variant={selectedCategoryId === cat.id ? 'default' : 'outline'}
+                    onClick={() => setSelectedCategoryId(cat.id)}
+                    className="h-7 text-xs"
+                  >
+                    {cat.name}
+                  </Button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                {filteredProducts.map(prod => {
+                  const inCart = cart.find(c => c.product.id === prod.id);
+                  return (
+                    <Card key={prod.id} className={inCart ? 'border-primary/60 bg-primary/5' : ''}>
+                      <CardContent className="p-3 flex flex-col justify-between gap-2.5 h-full">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-sm leading-snug">{prod.name}</p>
+                            <p className="text-xs font-bold text-primary mt-0.5">R$ {fmt(prod.price)}</p>
+                          </div>
+                          {inCart && (
+                            <Badge variant="default" className="shrink-0 tabular-nums">
+                              {inCart.quantity}x
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <Button type="button" size="sm" variant="outline" className="h-8 text-xs font-bold" onClick={() => addQuantity(prod, 1)}>
+                            +1
+                          </Button>
+                          <Button type="button" size="sm" variant="outline" className="h-8 text-xs font-bold" onClick={() => addQuantity(prod, 5)}>
+                            +5
+                          </Button>
+                          <Button type="button" size="sm" variant="secondary" className="h-8 text-xs font-bold" onClick={() => addQuantity(prod, 10)}>
+                            +10
+                          </Button>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+                {filteredProducts.length === 0 && (
+                  <p className="text-sm text-muted-foreground col-span-full py-8 text-center">
+                    Nenhum produto encontrado com o filtro atual.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Resumo do Lote */}
+            <Card className="lg:col-span-5 xl:col-span-4 sticky top-4">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base flex items-center justify-between">
+                  <span>Lote de Fichas</span>
+                  <Badge variant="outline" className="gap-1">
+                    <Scissors className="h-3 w-3" />
+                    {totalVouchersCount} corte{totalVouchersCount === 1 ? '' : 's'}
+                  </Badge>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {cart.length === 0 ? (
+                  <div className="rounded-lg border border-dashed p-6 text-center text-xs text-muted-foreground">
+                    Selecione os itens e quantidades ao lado (ex.: +10 cervejas, +5 drinks) para gerar as fichas.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                    {cart.map(item => (
+                      <div key={item.product.id} className="rounded-lg border p-2.5 space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold leading-tight">{item.product.name}</p>
+                            <p className="text-xs text-muted-foreground">
+                              Unit: R$ {fmt(item.product.price)} · Subtotal: <span className="font-semibold text-foreground">R$ {fmt(Number(item.product.price) * item.quantity)}</span>
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7 text-destructive shrink-0"
+                            onClick={() => removeFromCart(item.product.id)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="outline"
+                            className="h-7 w-7"
+                            onClick={() => setItemQuantity(item.product.id, item.quantity - 1)}
+                          >
+                            <Minus className="h-3.5 w-3.5" />
+                          </Button>
+                          <Input
+                            type="number"
+                            min={1}
+                            value={item.quantity}
+                            onChange={(e) => setItemQuantity(item.product.id, Number(e.target.value))}
+                            className="h-7 w-20 text-center font-bold tabular-nums"
+                          />
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="outline"
+                            className="h-7 w-7"
+                            onClick={() => setItemQuantity(item.product.id, item.quantity + 1)}
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </Button>
+                          <span className="text-[11px] text-muted-foreground ml-auto">
+                            {item.quantity} ficha{item.quantity > 1 ? 's' : ''}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="rounded-lg bg-muted/60 p-3 space-y-1.5 text-sm">
+                  <div className="flex justify-between text-xs text-muted-foreground">
+                    <span>Fichas individuais a imprimir</span>
+                    <span className="font-bold text-foreground tabular-nums">{totalVouchersCount}</span>
+                  </div>
+                  <div className="flex justify-between items-baseline">
+                    <span className="font-semibold">Total a pagar</span>
+                    <span className="text-lg font-extrabold text-primary tabular-nums">R$ {fmt(totalAmount)}</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-lg border p-2.5">
+                  <Label htmlFor="voucher-print-summary" className="text-xs cursor-pointer">
+                    Imprimir também resumo do pagamento
+                  </Label>
+                  <Switch
+                    id="voucher-print-summary"
+                    checked={alsoPrintSummary}
+                    onCheckedChange={setAlsoPrintSummary}
+                  />
+                </div>
+
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={cart.length === 0}
+                    onClick={() => setCart([])}
+                    className="shrink-0"
+                  >
+                    Limpar
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={cart.length === 0}
+                    onClick={handleOpenCheckout}
+                    className="flex-1 gap-2 font-bold"
+                  >
+                    <Printer className="h-4 w-4" />
+                    Pagar e Emitir {totalVouchersCount > 0 ? `${totalVouchersCount} Ficha${totalVouchersCount > 1 ? 's' : ''}` : 'Fichas'}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="historico" className="space-y-4">
+          <div className="flex flex-wrap gap-2 items-center">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Buscar por código (F-...), produto ou atendente..."
+                className="pl-9"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(['all', 'emitida', 'consumida', 'cancelada'] as const).map(st => (
+                <Button
+                  key={st}
+                  type="button"
+                  size="sm"
+                  variant={statusFilter === st ? 'default' : 'outline'}
+                  onClick={() => setStatusFilter(st)}
+                  className="h-8 text-xs"
+                >
+                  {st === 'all' ? 'Todas' : STATUS_BADGE[st].label}
+                </Button>
+              ))}
+            </div>
+            <Button type="button" size="sm" variant="outline" onClick={() => void loadHistory()} disabled={loadingHistory}>
+              <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${loadingHistory ? 'animate-spin' : ''}`} />
+              Atualizar
+            </Button>
+          </div>
+
+          {groupedBatches.length === 0 ? (
+            <Card>
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                Nenhuma ficha encontrada para os filtros selecionados.
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-3">
+              {groupedBatches.map(batch => (
+                <Card key={batch.batchId}>
+                  <CardHeader className="py-3 px-4 flex flex-row flex-wrap items-center justify-between gap-2 border-b bg-muted/30">
+                    <div className="text-xs space-y-0.5">
+                      <div className="font-semibold text-sm">
+                        Lote · {batch.vouchers.length} ficha{batch.vouchers.length > 1 ? 's' : ''} · R$ {fmt(batch.totalValue)}
+                      </div>
+                      <div className="text-muted-foreground">
+                        {new Date(batch.issuedAt).toLocaleString('pt-BR')} · Operador: {batch.issuedByName}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-8 gap-1.5 text-xs"
+                      onClick={() => void requestReprint(batch.vouchers)}
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      Reimprimir lote ({batch.vouchers.length})
+                    </Button>
+                  </CardHeader>
+                  <CardContent className="p-0 divide-y">
+                    {batch.vouchers.map(v => {
+                      const badge = STATUS_BADGE[v.status] || STATUS_BADGE.emitida;
+                      return (
+                        <div key={v.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-bold text-primary">{v.code}</span>
+                              <span className="font-semibold text-sm text-foreground">{v.productName}</span>
+                              <Badge variant="outline" className="text-[10px]">
+                                Ficha {String(v.sequenceNumber).padStart(2, '0')}/{String(v.batchItemTotal).padStart(2, '0')}
+                              </Badge>
+                              <Badge variant={badge.variant} className="text-[10px]">{badge.label}</Badge>
+                              {v.reprintCount > 0 && (
+                                <Badge variant="secondary" className="text-[10px]">
+                                  Reimpressa {v.reprintCount}x
+                                </Badge>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-bold tabular-nums">R$ {fmt(v.unitPrice)}</span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-xs gap-1"
+                              onClick={() => void requestReprint([v])}
+                            >
+                              <Printer className="h-3 w-3" /> Reimprimir
+                            </Button>
+                            {v.status === 'emitida' && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                className="h-7 px-2 text-xs gap-1"
+                                onClick={() => void handleRedeemVoucher(v)}
+                              >
+                                <CheckCircle2 className="h-3 w-3" /> Dar baixa
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </TabsContent>
+      </Tabs>
+
+      <CheckoutModal
+        open={checkoutOpen}
+        onClose={() => {
+          setCheckoutOpen(false);
+          setDraftOrder(null);
+        }}
+        order={draftOrder}
+        suppressDefaultBillPrint={true}
+        beforeCompleteSale={handleBeforeCompleteSale}
+        onComplete={handleCheckoutComplete}
+      />
+
+      <MasterPasswordConfirmModal
+        open={!!reprintTarget}
+        onClose={() => setReprintTarget(null)}
+        title="Confirmar Reimpressão de Ficha"
+        description="A ficha será impressa novamente com o selo *** REIMPRESSÃO *** e registrada na auditoria."
+        summaryText={
+          reprintTarget
+            ? `${reprintTarget.length} ficha(s): ${reprintTarget.slice(0, 3).map(v => `${v.code} (${v.productName})`).join(', ')}${reprintTarget.length > 3 ? '...' : ''}`
+            : undefined
+        }
+        target="order"
+        entityId={reprintTarget?.[0]?.batchId}
+        confirmButtonLabel="Confirmar Reimpressão"
+        requireReason={false}
+        authorizationRequired={reprintRequirePassword}
+        onAuthorized={executeReprint}
+      />
+    </div>
+  );
+}

@@ -33,7 +33,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  */
 export function usePrintHost() {
   const { user } = useAuth();
-  const { printHostEnabled, printHostRequested, hasPrinterAvailable, printOrder, printBill, printCashClose } = usePrinter();
+  const { printHostEnabled, printHostRequested, hasPrinterAvailable, printOrder, printBill, printCashClose, printVouchers } = usePrinter();
   const [processing, setProcessing] = useState<string | null>(null);
   const processingRef = useRef<string | null>(null);
 
@@ -43,16 +43,17 @@ export function usePrintHost() {
   const printerReadyRef = useRef(hasPrinterAvailable);
   const hostEnabledRef = useRef(printHostEnabled);
   hostEnabledRef.current = printHostEnabled;
-  const printFunctionsRef = useRef({ printOrder, printBill, printCashClose });
-  printFunctionsRef.current = { printOrder, printBill, printCashClose };
+  const printFunctionsRef = useRef({ printOrder, printBill, printCashClose, printVouchers });
+  printFunctionsRef.current = { printOrder, printBill, printCashClose, printVouchers };
 
   useEffect(() => { printerReadyRef.current = hasPrinterAvailable; }, [hasPrinterAvailable]);
 
   const printJob = useCallback(async (job: PrintJob, beforeDispatch: () => Promise<void>) => {
-    const { printOrder, printBill, printCashClose } = printFunctionsRef.current;
+    const { printOrder, printBill, printCashClose, printVouchers } = printFunctionsRef.current;
     const payload = job.payload || {};
     if (job.kind === 'bill') return printBill(payload, { force: true, beforeDispatch });
     if (job.kind === 'cash_close') return printCashClose(payload, { force: true, beforeDispatch });
+    if (job.kind === 'voucher') return printVouchers(Array.isArray(payload.vouchers) ? payload.vouchers : [], { force: true, beforeDispatch });
     return printOrder(payload, { force: true, intent: getQueuedOrderIntent(job), beforeDispatch });
   }, []);
 

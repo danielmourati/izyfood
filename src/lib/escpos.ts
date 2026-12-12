@@ -793,12 +793,106 @@ function buildCashCloseReceiptImpl(data: CashCloseData, paperWidth: number, char
   return concat(...parts);
 }
 
+export interface VoucherReceiptData {
+  code: string;
+  productName: string;
+  unitPrice: number;
+  sequenceNumber: number;
+  batchItemTotal: number;
+  issuedAt: string;
+  issuedByName?: string;
+  isReprint?: boolean;
+  validityText?: string;
+}
+
+function buildVoucherReceiptImpl(
+  voucher: VoucherReceiptData,
+  paperWidth: number,
+  ps: PrintSettings,
+  charEncoding: string,
+): Uint8Array {
+  const cols = receiptColumnsForWidth(paperWidth);
+  const doubleCols = Math.max(10, Math.floor(cols / 2));
+  const parts: Uint8Array[] = [
+    CMD_INIT,
+    codepageCommand(charEncoding),
+    normalTextMode(),
+  ];
+
+  const hasStoreName = !!(ps.storeName && ps.storeName.trim());
+  parts.push(CMD_ALIGN_CENTER);
+  if (hasStoreName) {
+    parts.push(CMD_BOLD_ON, center(ps.storeName!.trim().toUpperCase(), cols), CMD_BOLD_OFF);
+  }
+  parts.push(
+    CMD_BOLD_ON,
+    center('FICHA DE CONSUMAÇÃO', cols),
+    ...(voucher.isReprint ? [center('*** REIMPRESSÃO ***', cols)] : []),
+    CMD_BOLD_OFF,
+    CMD_ALIGN_LEFT,
+    lineOf('=', cols),
+  );
+
+  parts.push(
+    CMD_ALIGN_CENTER,
+    CMD_BOLD_ON,
+    CMD_DOUBLE_ON,
+    textOnlyWrap(`1x ${voucher.productName.toUpperCase()}`, doubleCols),
+    CMD_DOUBLE_OFF,
+    CMD_BOLD_OFF,
+    normalTextMode(),
+    CMD_ALIGN_LEFT,
+    lineOf('-', cols),
+  );
+
+  const fichaNum = `${String(voucher.sequenceNumber).padStart(2, '0')}/${String(voucher.batchItemTotal).padStart(2, '0')}`;
+  parts.push(
+    CMD_BOLD_ON,
+    kvRow('Ficha:', fichaNum, cols),
+    kvRow('Código:', voucher.code, cols),
+    CMD_BOLD_OFF,
+    kvRow('Valor:', fmtBRL(voucher.unitPrice), cols),
+    kvRow('Data:', fmtDateCompact(voucher.issuedAt), cols),
+    kvRow('Atendente:', (voucher.issuedByName || 'Caixa').trim(), cols),
+    lineOf('-', cols),
+    CMD_ALIGN_CENTER,
+    center(voucher.validityText || 'Válida na data de emissão', cols),
+    CMD_ALIGN_LEFT,
+    feedAndCut(Math.max(3, ps.feedLines ?? 4)),
+  );
+
+  return concat(...parts);
+}
+
 /**
  * Build a COMANDA (order ticket for kitchen / production).
  * `charEncoding` is the printer's calibrated `printer_configs.char_encoding`.
  */
 export function buildOrderReceipt(order: OrderData, paperWidth = 80, ps: PrintSettings = {}, charEncoding: string | null = DEFAULT_CHAR_ENCODING): Uint8Array {
   return withEncoding(charEncoding, (enc) => buildOrderReceiptImpl(order, paperWidth, ps, enc.id));
+}
+
+/** Build a single Consumption Voucher ticket ending with a paper cut command. */
+export function buildVoucherReceipt(
+  voucher: VoucherReceiptData,
+  paperWidth = 80,
+  ps: PrintSettings = {},
+  charEncoding: string | null = DEFAULT_CHAR_ENCODING,
+): Uint8Array {
+  return withEncoding(charEncoding, (enc) => buildVoucherReceiptImpl(voucher, paperWidth, ps, enc.id));
+}
+
+/** Concatenate N individual voucher tickets in a single stream, keeping one cut command per voucher. */
+export function buildVoucherBatchReceipt(
+  vouchers: VoucherReceiptData[],
+  paperWidth = 80,
+  ps: PrintSettings = {},
+  charEncoding: string | null = DEFAULT_CHAR_ENCODING,
+): Uint8Array {
+  if (vouchers.length === 0) return new Uint8Array(0);
+  return withEncoding(charEncoding, (enc) =>
+    concat(...vouchers.map(v => buildVoucherReceiptImpl(v, paperWidth, ps, enc.id))),
+  );
 }
 
 /** Build a CONTA (customer bill). */
