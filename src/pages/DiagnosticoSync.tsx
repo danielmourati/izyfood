@@ -99,6 +99,7 @@ export default function DiagnosticoSync() {
   } | null>(null);
   const [deadLetters, setDeadLetters] = useState<DeadLetterEntry[]>([]);
   const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
+  const [pendingPrintCount, setPendingPrintCount] = useState(0);
   const [pendingQueueCount, setPendingQueueCount] = useState(0);
 
   const refreshOfflineDiag = useCallback(async () => {
@@ -106,8 +107,10 @@ export default function DiagnosticoSync() {
     try {
       const ordBox = new OrderOutbox(localStorage, user.tenantId);
       const sBox = new SyncOutbox(localStorage, user.tenantId);
+      const syncEntries = sBox.list();
       setPendingOrdersCount(ordBox.list().length);
-      setPendingQueueCount(sBox.list().length);
+      setPendingPrintCount(syncEntries.filter(e => e.entity === 'print_order').length);
+      setPendingQueueCount(syncEntries.filter(e => e.entity !== 'print_order').length);
       setDeadLetters(sBox.listDeadLetter());
       const stats = await getOfflineStorageStats(user.tenantId);
       setOfflineStats(stats);
@@ -392,7 +395,7 @@ export default function DiagnosticoSync() {
               <div className="rounded-lg border bg-background p-3">
                 <div className="text-xs text-muted-foreground">Fila Pendente</div>
                 <div className="font-semibold tabular-nums">
-                  {pendingOrdersCount} pedido(s) · {pendingQueueCount} venda/log(s)
+                  {pendingOrdersCount} pedido(s) · {pendingPrintCount} impressão(ões) · {pendingQueueCount} venda/log(s)
                 </div>
               </div>
               <div className="rounded-lg border bg-background p-3">

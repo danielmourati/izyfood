@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
-import { Search, Plus, Printer, CreditCard, User, Menu, ChevronLeft, Trash2, Edit3, X, Lock, Send, RefreshCw, AlertTriangle, Check, ListChecks, LockKeyhole } from 'lucide-react';
+import { Search, Plus, Printer, CreditCard, User, Menu, ChevronLeft, Trash2, Edit3, X, Lock, Send, RefreshCw, AlertTriangle, Check, ListChecks, LockKeyhole, Clock } from 'lucide-react';
 import { Order, OrderItem, OrderType, Product, ProductCategory, SelectedComplement, TableInfo } from '@/types';
 import { useStore } from '@/contexts/StoreContext';
 import { useAuth } from '@/contexts/AuthContext';
@@ -35,6 +35,11 @@ import { MasterPasswordConfirmModal } from '@/components/MasterPasswordConfirmMo
 import { TransferItemsModal } from '@/components/TransferItemsModal';
 import { isTableOccupiedError, tableMoveErrorMessage } from '@/lib/transfer-items';
 import { getFlavorLimitState } from '@/lib/flavor-limits';
+import {
+  isNetworkLikeError,
+  OFFLINE_ITEMS_PRESERVED_MESSAGE,
+  OFFLINE_PRINT_QUEUED_MESSAGE,
+} from '@/lib/sync-outbox';
 
 interface ConsumerOrderModalProps {
   open: boolean;
@@ -65,7 +70,7 @@ export function ConsumerOrderModal({
   onDiscardEmptyOrder,
   onDeleteOrder,
 }: ConsumerOrderModalProps) {
-  const { products, categories, customers, tables, setTables, occupyTable, freeTable, moveOrderTable, confirmOrderSaved, orders: storeOrders, lastSyncError, settings: storeSettings, noteOptions: storeNoteOptions } = useStore();
+  const { products, categories, customers, tables, setTables, occupyTable, freeTable, moveOrderTable, confirmOrderSaved, orders: storeOrders, lastSyncError, settings: storeSettings, noteOptions: storeNoteOptions, offlineFirstEnabled, isOnline, pendingPrintItemIds, enqueueOfflinePrintOrder, markPrintItemsDispatched } = useStore();
   const { user, isAdmin } = useAuth();
   const { permissions } = useAttendantPermissions();
   const hasAllPermissions = PERMISSION_KEYS.every(k => permissions[k]);
@@ -329,15 +334,47 @@ export function ConsumerOrderModal({
 
     setPrintNotice(null);
     let blockedReason: string | null = null;
+    const unprintedItems = items.filter(i => !i.printed);
+
+    const completeOfflineClose = () => {
+      if (unprintedItems.length > 0) {
+        enqueueOfflinePrintOrder({
+          ...currentOrder,
+          pickupNotes: generalNotes || currentOrder.pickupNotes,
+          items: unprintedItems,
+        });
+      }
+      const updatedOrder: Order = {
+        ...currentOrder,
+        isLocked: true,
+        status: 'segurado',
+        heldAt: currentOrder.heldAt || new Date().toISOString(),
+        items: items.map(i => ({ ...i, printed: true })),
+      };
+      setIsLocked(true);
+      setCurrentOrder(updatedOrder);
+      onSaveOrder(updatedOrder);
+      toast.info(unprintedItems.length > 0 ? OFFLINE_PRINT_QUEUED_MESSAGE : OFFLINE_ITEMS_PRESERVED_MESSAGE);
+      if (!opts?.stayOpen) onClose();
+    };
+
+    if (offlineFirstEnabled && !isOnline) {
+      completeOfflineClose();
+      return;
+    }
+
     try {
       await confirmOrderSaved(currentOrder);
     } catch (error) {
+      if (offlineFirstEnabled && isNetworkLikeError(error)) {
+        completeOfflineClose();
+        return;
+      }
       setPrintNotice(error instanceof Error ? error.message : 'Aguardando confirmação dos itens da mesa.');
       return;
     }
 
     // 1. Imprimir comanda de novos itens na cozinha se houverem
-    const unprintedItems = items.filter(i => !i.printed);
     if (unprintedItems.length > 0) {
       try {
         const orderToPrintKitchen = { ...currentOrder, pickupNotes: generalNotes || currentOrder.pickupNotes, items: unprintedItems };
@@ -346,9 +383,16 @@ export function ConsumerOrderModal({
           : await printOrder(orderToPrintKitchen, { intent: 'new' });
         if (res && res.ok === false) blockedReason = res.reason || 'Falha ao imprimir.';
       } catch (err: any) {
+        if (offlineFirstEnabled && isNetworkLikeError(err)) {
+          completeOfflineClose();
+          return;
+        }
         console.warn('[handleFecharOrder] Impressão da cozinha falhou:', err);
         blockedReason = err?.message || 'Falha ao imprimir.';
       }
+    }
+    if (!blockedReason && unprintedItems.length > 0 && offlineFirstEnabled) {
+      markPrintItemsDispatched(currentOrder.id, unprintedItems.map(i => i.id));
     }
 
     // 2. Marcar itens como impressos e bloquear a mesa
@@ -434,9 +478,38 @@ export function ConsumerOrderModal({
     let queuedAtHost = false;
     let noHostOnline = false;
     setPrintNotice(null);
+
+    const completeOfflineSend = () => {
+      enqueueOfflinePrintOrder({
+        ...currentOrder,
+        pickupNotes: generalNotes || currentOrder.pickupNotes,
+        items: unprintedItems,
+      });
+      const updatedOrder: Order = {
+        ...currentOrder,
+        pickupNotes: generalNotes || currentOrder.pickupNotes,
+        items: items.map(i => ({ ...i, printed: true })),
+      };
+      setCurrentOrder(updatedOrder);
+      onSaveOrder(updatedOrder);
+      setPrintNotice(null);
+      setSendingOrder(false);
+      toast.info(OFFLINE_PRINT_QUEUED_MESSAGE);
+      onClose();
+    };
+
+    if (offlineFirstEnabled && !isOnline) {
+      completeOfflineSend();
+      return;
+    }
+
     try {
       await confirmOrderSaved(currentOrder);
     } catch (error) {
+      if (offlineFirstEnabled && isNetworkLikeError(error)) {
+        completeOfflineSend();
+        return;
+      }
       setPrintNotice(error instanceof Error ? error.message : 'Aguardando confirmação dos itens da mesa.');
       setSendingOrder(false);
       return;
@@ -450,8 +523,16 @@ export function ConsumerOrderModal({
       if (res?.queued) queuedAtHost = true;
       if (res?.queued && res.hostOnline === false) noHostOnline = true;
     } catch (printErr: any) {
+      if (offlineFirstEnabled && isNetworkLikeError(printErr)) {
+        completeOfflineSend();
+        return;
+      }
       console.warn('[handleEnviarOrder] Falha na impressão:', printErr);
       blockedReason = printErr?.message || 'Falha ao imprimir.';
+    }
+
+    if (!blockedReason && offlineFirstEnabled) {
+      markPrintItemsDispatched(currentOrder.id, unprintedItems.map(i => i.id));
     }
 
     // 2. Salvar pedido; itens só ficam "Impresso" se o cupom saiu (ou foi para o caixa)
@@ -1445,7 +1526,14 @@ export function ConsumerOrderModal({
                       <div className="min-w-0 flex-1">
                         <div className="font-bold text-[#3e2b20] flex items-center gap-1.5">
                           <span>{item.name}</span>
-                          {item.printed ? (
+                          {offlineFirstEnabled && pendingPrintItemIds.includes(item.id) ? (
+                            <span
+                              title="Na fila de espera para impressão — será enviado automaticamente ao reconectar"
+                              className="inline-flex items-center gap-0.5 text-[9px] bg-sky-500/15 text-sky-700 border border-sky-500/30 px-1 py-0.2 rounded font-bold"
+                            >
+                              <Clock className="h-2.5 w-2.5 text-sky-600" /> Na fila
+                            </span>
+                          ) : item.printed ? (
                             <span className="inline-flex items-center gap-0.5 text-[9px] bg-emerald-500/15 text-emerald-700 border border-emerald-500/30 px-1 py-0.2 rounded font-bold">
                               <Printer className="h-2.5 w-2.5 text-emerald-600" /> Impresso
                             </span>
@@ -2044,7 +2132,14 @@ export function ConsumerOrderModal({
                           <td className="py-3 px-3">
                             <div className="font-bold text-foreground text-sm flex items-center gap-1.5">
                               <span>{item.name}</span>
-                              {item.printed ? (
+                              {offlineFirstEnabled && pendingPrintItemIds.includes(item.id) ? (
+                                <span
+                                  title="Na fila de espera para impressão — será enviado automaticamente ao reconectar"
+                                  className="inline-flex items-center gap-1 text-[10px] bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 px-1.5 py-0.5 rounded font-bold shadow-2xs"
+                                >
+                                  <Clock className="h-3 w-3 text-sky-600 dark:text-sky-400" /> Na fila
+                                </span>
+                              ) : item.printed ? (
                                 <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded font-bold shadow-2xs">
                                   <Printer className="h-3 w-3 text-emerald-600 dark:text-emerald-400" /> Impresso
                                 </span>

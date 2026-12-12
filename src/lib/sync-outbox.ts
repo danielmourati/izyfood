@@ -44,23 +44,49 @@ export type AuditSyncOutboxEntry = {
   };
 };
 
-export type SyncOutboxEntry = SaleSyncOutboxEntry | AuditSyncOutboxEntry;
+export type PrintOrderSyncOutboxEntry = {
+  id: string;
+  tenantId: string;
+  entity: 'print_order';
+  createdAt: string;
+  attempts: number;
+  lastError?: string;
+  payload: {
+    orderId: string;
+    orderSnapshot: Order;
+    itemIds: string[];
+    createdBy?: string | null;
+    deviceLabel?: string | null;
+    dispatched?: boolean;
+  };
+};
+
+export type SyncOutboxEntry = SaleSyncOutboxEntry | AuditSyncOutboxEntry | PrintOrderSyncOutboxEntry;
 
 export interface DeadLetterEntry {
   id: string;
   tenantId: string;
-  source: 'order' | 'sale' | 'audit_log';
+  source: 'order' | 'sale' | 'audit_log' | 'print_order';
   entityId: string;
   reason: string;
   createdAt: string;
   payload: unknown;
 }
 
+export const OFFLINE_ITEMS_PRESERVED_MESSAGE =
+  'Itens preservados neste aparelho. Quando a conexão voltar, tudo será sincronizado automaticamente.';
+
+export const OFFLINE_PRINT_QUEUED_MESSAGE =
+  'Itens preservados neste aparelho e colocados na fila de espera para impressão. Quando a conexão voltar, tudo será sincronizado automaticamente.';
+
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
+
+const DISPATCHED_PRINT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export class SyncOutbox {
   private outboxKey: string;
   private deadLetterKey: string;
+  private dispatchedPrintKey: string;
 
   constructor(
     private storage: StorageLike,
@@ -69,6 +95,7 @@ export class SyncOutbox {
   ) {
     this.outboxKey = `degust_sync_outbox:${tenantId}`;
     this.deadLetterKey = `degust_dead_letter:${tenantId}`;
+    this.dispatchedPrintKey = `degust_dispatched_print_items:${tenantId}`;
   }
 
   list(): SyncOutboxEntry[] {
@@ -177,6 +204,112 @@ export class SyncOutbox {
     this.saveDeadLetter([]);
     if (this.mirrorToDb) current.forEach(e => void deleteDeadLetterMirror(e.id));
   }
+
+  private readDispatchedPrintMap(): Record<string, number> {
+    try {
+      const raw = this.storage.getItem(this.dispatchedPrintKey);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private writeDispatchedPrintMap(map: Record<string, number>): void {
+    const cutoff = Date.now() - DISPATCHED_PRINT_TTL_MS;
+    const pruned: Record<string, number> = {};
+    for (const [k, ts] of Object.entries(map)) {
+      if (typeof ts === 'number' && ts >= cutoff) pruned[k] = ts;
+    }
+    this.storage.setItem(this.dispatchedPrintKey, JSON.stringify(pruned));
+  }
+
+  wasPrintItemDispatched(orderId: string, itemId: string): boolean {
+    const map = this.readDispatchedPrintMap();
+    const ts = map[`${orderId}:${itemId}`];
+    return typeof ts === 'number' && Date.now() - ts < DISPATCHED_PRINT_TTL_MS;
+  }
+
+  markPrintItemsDispatched(orderId: string, itemIds: string[]): void {
+    if (!itemIds.length) return;
+    const map = this.readDispatchedPrintMap();
+    const now = Date.now();
+    for (const itemId of itemIds) {
+      if (itemId) map[`${orderId}:${itemId}`] = now;
+    }
+    this.writeDispatchedPrintMap(map);
+  }
+
+  listPendingPrintItemIds(): string[] {
+    const ids = new Set<string>();
+    for (const entry of this.list()) {
+      if (entry.entity === 'print_order' && !entry.payload.dispatched) {
+        for (const itemId of entry.payload.itemIds) {
+          if (itemId) ids.add(itemId);
+        }
+      }
+    }
+    return [...ids];
+  }
+
+  enqueuePrintOrder(
+    order: Order,
+    meta?: { createdBy?: string | null; deviceLabel?: string | null },
+  ): PrintOrderSyncOutboxEntry | null {
+    const entries = this.list();
+    const pendingIdsForOrder = new Set<string>();
+    for (const entry of entries) {
+      if (entry.entity === 'print_order' && entry.payload.orderId === order.id && !entry.payload.dispatched) {
+        entry.payload.itemIds.forEach(id => pendingIdsForOrder.add(id));
+      }
+    }
+    const freshItems = order.items.filter(
+      item => item.id && !pendingIdsForOrder.has(item.id) && !this.wasPrintItemDispatched(order.id, item.id),
+    );
+    if (freshItems.length === 0) return null;
+
+    const entry: PrintOrderSyncOutboxEntry = {
+      id: crypto.randomUUID(),
+      tenantId: this.tenantId,
+      entity: 'print_order',
+      createdAt: new Date().toISOString(),
+      attempts: 0,
+      payload: {
+        orderId: order.id,
+        orderSnapshot: { ...order, items: freshItems },
+        itemIds: freshItems.map(i => i.id),
+        createdBy: meta?.createdBy ?? null,
+        deviceLabel: meta?.deviceLabel ?? null,
+        dispatched: false,
+      },
+    };
+    this.save([...entries, entry]);
+    if (this.mirrorToDb) void putOutboxMirror(entry as unknown as { id: string; tenantId: string });
+    return entry;
+  }
+}
+
+export function selectOfflineItemsToPrint<T extends { id: string }>(params: {
+  queuedItems: T[];
+  orderStatus?: string | null;
+  serverItems?: { id?: string }[] | null;
+  alreadyInPrintJobs: Set<string>;
+  alreadyDispatchedLocally: Set<string>;
+  jobAlreadyExistsOnServer?: boolean;
+}): T[] {
+  if (params.jobAlreadyExistsOnServer) return [];
+  if (params.orderStatus === 'cancelado') return [];
+  const serverItemIds = Array.isArray(params.serverItems)
+    ? new Set(params.serverItems.map(i => i?.id).filter((id): id is string => Boolean(id)))
+    : null;
+  return params.queuedItems.filter(item => {
+    if (!item.id) return false;
+    if (params.alreadyDispatchedLocally.has(item.id)) return false;
+    if (params.alreadyInPrintJobs.has(item.id)) return false;
+    if (serverItemIds && !serverItemIds.has(item.id)) return false;
+    return true;
+  });
 }
 
 export const BACKOFF_STEPS_MS = [3000, 6000, 15000, 30000] as const;
@@ -189,7 +322,9 @@ export function computeBackoffDelayMs(attempt: number): number {
 export function isNetworkLikeError(err: unknown): boolean {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
   if (!err) return false;
-  const anyErr = err as { name?: string; message?: string; status?: number };
+  const anyErr = err as { name?: string; message?: string; status?: number; isNetworkOffline?: boolean; cause?: unknown };
+  if (anyErr.isNetworkOffline) return true;
+  if (anyErr.cause && isNetworkLikeError(anyErr.cause)) return true;
   const name = String(anyErr.name || '');
   const msg = String(anyErr.message || err || '').toLowerCase();
   if (name === 'TimeoutError' || name === 'AbortError') return true;

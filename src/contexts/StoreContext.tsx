@@ -3,10 +3,14 @@ import { OrderOutbox, reconcilePendingOrders, overlayPendingOrder } from '@/lib/
 import { isOfflineFirstEnabled, usesDurableOrderOutbox } from '@/lib/offline-feature';
 import {
   SyncOutbox,
+  OFFLINE_ITEMS_PRESERVED_MESSAGE,
   computeBackoffDelayMs,
   isNetworkLikeError,
   isPermanentConflictError,
+  selectOfflineItemsToPrint,
 } from '@/lib/sync-outbox';
+import { insertPrintJob } from '@/lib/print-queue';
+import { getDeviceLabel } from '@/lib/printer';
 import { loadSnapshot, saveSnapshot, type SnapshotStoreName } from '@/lib/offline-db';
 import { registerOfflineSw } from '@/lib/offline-sw';
 import { withTimeout } from '@/lib/with-timeout';
@@ -81,6 +85,9 @@ interface StoreContextType {
   deadLetterCount: number;
   isSyncingOutbox: boolean;
   pendingOrderIds: string[];
+  pendingPrintItemIds: string[];
+  enqueueOfflinePrintOrder: (order: Order) => boolean;
+  markPrintItemsDispatched: (orderId: string, itemIds: string[]) => void;
   syncNow: () => Promise<void>;
 }
 
@@ -247,6 +254,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [deadLetterCount, setDeadLetterCount] = useState(0);
   const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
   const [pendingOrderIds, setPendingOrderIds] = useState<string[]>([]);
+  const [pendingPrintItemIds, setPendingPrintItemIds] = useState<string[]>([]);
   const [products, setProducts] = useState<Product[]>(() => {
     if (offlineFirstEnabled) return [];
     const loaded = loadLS<Product[]>('izy_products', []);
@@ -298,6 +306,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setPendingSyncCount(0);
       setDeadLetterCount(0);
       setPendingOrderIds([]);
+      setPendingPrintItemIds([]);
       return;
     }
     try {
@@ -308,14 +317,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ordEntries.forEach(e => orderIds.add(e.order.id));
       syncEntries.forEach(e => {
         if (e.entity === 'sale') orderIds.add(e.payload.order.id);
+        if (e.entity === 'print_order') orderIds.add(e.payload.orderId);
       });
       setPendingSyncCount(ordEntries.length + syncEntries.length);
       setDeadLetterCount(deadEntries.length);
       setPendingOrderIds([...orderIds]);
+      setPendingPrintItemIds(syncOutbox ? syncOutbox.listPendingPrintItemIds() : []);
     } catch {
       // Ignore transient parse failures in metrics
     }
   }, [offlineFirstEnabled, orderOutbox, syncOutbox]);
+
+  const enqueueOfflinePrintOrder = useCallback((order: Order): boolean => {
+    if (!offlineFirstEnabled || !syncOutbox) return false;
+    const entry = syncOutbox.enqueuePrintOrder(order, {
+      createdBy: user?.id ?? null,
+      deviceLabel: getDeviceLabel(),
+    });
+    refreshOutboxMetrics();
+    return Boolean(entry);
+  }, [offlineFirstEnabled, syncOutbox, user?.id, refreshOutboxMetrics]);
+
+  const markPrintItemsDispatched = useCallback((orderId: string, itemIds: string[]) => {
+    if (!offlineFirstEnabled || !syncOutbox) return;
+    syncOutbox.markPrintItemsDispatched(orderId, itemIds);
+  }, [offlineFirstEnabled, syncOutbox]);
 
   useEffect(() => {
     refreshOutboxMetrics();
@@ -1539,6 +1565,68 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               continue;
             }
 
+            if (entry.entity === 'print_order') {
+              if (entry.payload.dispatched) {
+                syncOutbox.acknowledge(entry.id);
+                refreshOutboxMetrics();
+                continue;
+              }
+              const [{ data: serverOrder, error: ordErr }, { data: jobs, error: jobsErr }] = await Promise.all([
+                supabase.from('orders').select('items, status').eq('id', entry.payload.orderId).maybeSingle(),
+                supabase.from('print_jobs' as any).select('payload').eq('kind', 'order').eq('payload->>id', entry.payload.orderId).limit(200),
+              ]);
+              if (ordErr) throw ordErr;
+              if (jobsErr) throw jobsErr;
+
+              const alreadyInPrintJobs = new Set<string>();
+              let jobAlreadyExistsOnServer = false;
+              for (const j of (jobs || []) as any[]) {
+                if (j?.payload?.__offlineQueueId === entry.id) {
+                  jobAlreadyExistsOnServer = true;
+                }
+                if (j?.payload?.__printIntent === 'reprint') continue;
+                for (const it of (j?.payload?.items || []) as any[]) {
+                  if (it?.id) alreadyInPrintJobs.add(it.id);
+                }
+              }
+
+              const alreadyDispatchedLocally = new Set(
+                entry.payload.itemIds.filter(id => syncOutbox.wasPrintItemDispatched(entry.payload.orderId, id)),
+              );
+
+              const itemsToPrint = selectOfflineItemsToPrint({
+                queuedItems: entry.payload.orderSnapshot.items,
+                orderStatus: (serverOrder as any)?.status ?? null,
+                serverItems: Array.isArray((serverOrder as any)?.items) ? (serverOrder as any).items : null,
+                alreadyInPrintJobs,
+                alreadyDispatchedLocally,
+                jobAlreadyExistsOnServer,
+              });
+
+              if (itemsToPrint.length > 0 && tenantId) {
+                await insertPrintJob({
+                  tenantId,
+                  createdBy: entry.payload.createdBy ?? user?.id ?? null,
+                  deviceLabel: entry.payload.deviceLabel ?? getDeviceLabel(),
+                  kind: 'order',
+                  payload: {
+                    ...entry.payload.orderSnapshot,
+                    items: itemsToPrint,
+                    __printIntent: 'new',
+                    __offlineQueueId: entry.id,
+                  },
+                  copies: 1,
+                });
+              }
+
+              syncOutbox.markPrintItemsDispatched(entry.payload.orderId, entry.payload.itemIds);
+              entry.payload.dispatched = true;
+              syncOutbox.update(entry);
+              syncOutbox.acknowledge(entry.id);
+              refreshOutboxMetrics();
+              continue;
+            }
+
             if (entry.entity === 'sale') {
               const { saleId, order, completedAt, stepsDone } = entry.payload;
               const nextSteps = { ...stepsDone };
@@ -1662,9 +1750,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             entry.lastError = err instanceof Error ? err.message : String(err);
             syncOutbox.update(entry);
             if (isPermanentConflictError(err)) {
+              const deadSource = entry.entity === 'sale'
+                ? 'sale'
+                : entry.entity === 'print_order'
+                  ? 'print_order'
+                  : 'audit_log';
+              const deadEntityId = entry.entity === 'sale'
+                ? entry.payload.order.id
+                : entry.entity === 'print_order'
+                  ? entry.payload.orderId
+                  : (entry.payload.entityId || entry.id);
               syncOutbox.moveToDeadLetter({
-                source: entry.entity === 'sale' ? 'sale' : 'audit_log',
-                entityId: entry.entity === 'sale' ? entry.payload.order.id : (entry.payload.entityId || entry.id),
+                source: deadSource,
+                entityId: deadEntityId,
                 reason: entry.lastError,
                 payload: entry.payload,
               });
@@ -1733,7 +1831,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return;
       }
       void drainSyncOutbox().catch(() => {
-        setLastSyncError('Alterações salvas neste aparelho. Aguardando conexão estável para sincronizar.');
+        setLastSyncError(OFFLINE_ITEMS_PRESERVED_MESSAGE);
         clearBackoff();
         const delay = computeBackoffDelayMs(backoffAttemptRef.current++);
         backoffTimerRef.current = window.setTimeout(attemptDrain, delay);
@@ -1787,7 +1885,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       void syncOrders(prev, prev.filter(o => next.some(n => n.id === o.id)), markPending, clearPending, user?.tenantId)
         .catch(e => console.error('[syncOrders delete]', e));
       void drainOrderOutbox().catch(() => {
-        setLastSyncError('Itens salvos neste aparelho. Aguardando conexão para atualizar a mesa nos outros dispositivos.');
+        setLastSyncError(
+          offlineFirstEnabled
+            ? OFFLINE_ITEMS_PRESERVED_MESSAGE
+            : 'Itens salvos neste aparelho. Aguardando conexão para atualizar a mesa nos outros dispositivos.',
+        );
       });
       return;
     }
@@ -1805,7 +1907,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         console.error('[syncOrders]', e);
         setLastSyncError('Não foi possível sincronizar o pedido. Verifique a conexão e tente novamente.');
       });
-  }, [notifyCrossTabSync, markPending, clearPending, user?.tenantId, fetchTablesAndOrders, orderOutbox, drainOrderOutbox, persistSnapshot, refreshOutboxMetrics]);
+  }, [notifyCrossTabSync, markPending, clearPending, user?.tenantId, fetchTablesAndOrders, orderOutbox, drainOrderOutbox, persistSnapshot, refreshOutboxMetrics, offlineFirstEnabled]);
 
   const confirmOrderSaved = useCallback(async (order: Order) => {
     if (!orderOutbox) return;
@@ -1818,10 +1920,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (error || !data || isTerminalStatus(data.status) || data.table_number !== order.tableNumber || order.items.some(i => !(data.items as any[])?.some(s => s.id === i.id && Number(s.quantity) === i.quantity && Number(s.subtotal) === i.subtotal))) {
         throw new Error('Pedido não confirmado na mesa');
       }
-    } catch {
+    } catch (err) {
+      if (offlineFirstEnabled) {
+        const offlineErr = new Error(OFFLINE_ITEMS_PRESERVED_MESSAGE);
+        (offlineErr as any).isNetworkOffline = isNetworkLikeError(err) || !navigator.onLine;
+        (offlineErr as any).cause = err;
+        throw offlineErr;
+      }
       throw new Error('Itens preservados neste aparelho. A comanda não foi enviada; aguarde a conexão e tente enviar novamente.');
     }
-  }, [orderOutbox, setOrdersWrapped, drainOrderOutbox, user?.tenantId]);
+  }, [orderOutbox, offlineFirstEnabled, setOrdersWrapped, drainOrderOutbox, user?.tenantId]);
 
   const setSalesWrapped: typeof setSales = useCallback((updater) => {
     const prev = salesRef.current;
@@ -2164,7 +2272,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       occupyTable, freeTable, moveOrderTable, transferOrderItems,
       completeSale, deductStock, getCategoryById, updateTableCount, isCashRegisterOpen, loading,
       realtimeStatus, lastRealtimeEventTime, realtimeEventCounts, lastSyncError, fetchAll,
-      offlineFirstEnabled, isOnline, pendingSyncCount, deadLetterCount, isSyncingOutbox, pendingOrderIds, syncNow,
+      offlineFirstEnabled, isOnline, pendingSyncCount, deadLetterCount, isSyncingOutbox, pendingOrderIds, pendingPrintItemIds, enqueueOfflinePrintOrder, markPrintItemsDispatched, syncNow,
     }}>
       {children}
     </StoreContext.Provider>

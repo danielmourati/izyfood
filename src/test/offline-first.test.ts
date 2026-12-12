@@ -15,11 +15,14 @@ import {
 } from '@/lib/offline-db';
 import {
   BACKOFF_STEPS_MS,
+  OFFLINE_ITEMS_PRESERVED_MESSAGE,
+  OFFLINE_PRINT_QUEUED_MESSAGE,
   SyncOutbox,
   canCloseCashRegister,
   computeBackoffDelayMs,
   isNetworkLikeError,
   isPermanentConflictError,
+  selectOfflineItemsToPrint,
 } from '@/lib/sync-outbox';
 
 const item = (id: string): OrderItem => ({
@@ -172,5 +175,77 @@ describe('Cash register closeout guard (canCloseCashRegister)', () => {
 
   it('never alters closeout behavior for non-pilot tenants', () => {
     expect(canCloseCashRegister({ offlineFirstEnabled: false, isOnline: false, pendingSyncCount: 5 })).toEqual({ allowed: true });
+  });
+});
+
+describe('Offline print queue & strict anti-reprint protection', () => {
+  it('exposes friendly offline synchronization messages without telling user to resend manually', () => {
+    expect(OFFLINE_ITEMS_PRESERVED_MESSAGE).toContain('Quando a conexão voltar, tudo será sincronizado');
+    expect(OFFLINE_ITEMS_PRESERVED_MESSAGE).not.toContain('tente enviar novamente');
+    expect(OFFLINE_PRINT_QUEUED_MESSAGE).toContain('fila de espera para impressão');
+  });
+
+  it('deduplicates queued print items and never re-queues already dispatched items', () => {
+    const store = memoryStorage();
+    const outbox = new SyncOutbox(store, 'tenant-loja-padrao', false);
+    const ordA = { ...makeOrder('ord-10', 10), items: [item('i1'), item('i2')] };
+
+    const first = outbox.enqueuePrintOrder(ordA, { createdBy: 'u1', deviceLabel: 'Celular 1' });
+    expect(first).not.toBeNull();
+    expect(first?.payload.itemIds).toEqual(['i1', 'i2']);
+    expect(outbox.listPendingPrintItemIds()).toEqual(['i1', 'i2']);
+
+    // Re-attempting to enqueue the same items returns null (no duplicate print job)
+    expect(outbox.enqueuePrintOrder(ordA)).toBeNull();
+
+    // Launching a 3rd item later queues ONLY the 3rd item
+    const second = outbox.enqueuePrintOrder({ ...ordA, items: [item('i1'), item('i2'), item('i3')] });
+    expect(second?.payload.itemIds).toEqual(['i3']);
+    expect(outbox.listPendingPrintItemIds()).toEqual(['i1', 'i2', 'i3']);
+
+    // Once marked dispatched, items stay blocked against accidental future re-queue
+    outbox.markPrintItemsDispatched('ord-10', ['i1', 'i2', 'i3']);
+    if (first) outbox.acknowledge(first.id);
+    if (second) outbox.acknowledge(second.id);
+    expect(outbox.listPendingPrintItemIds()).toEqual([]);
+    expect(outbox.enqueuePrintOrder(ordA)).toBeNull();
+  });
+
+  it('filters offline print replay against server jobs, local dispatch ledger, deleted items, and canceled orders', () => {
+    const queued = [item('i1'), item('i2'), item('i3'), item('deleted-offline')];
+
+    // Normal case: i1 already printed in print_jobs, i2 dispatched locally, deleted-offline absent on server
+    const filtered = selectOfflineItemsToPrint({
+      queuedItems: queued,
+      orderStatus: 'aberto',
+      serverItems: [item('i1'), item('i2'), item('i3')],
+      alreadyInPrintJobs: new Set(['i1']),
+      alreadyDispatchedLocally: new Set(['i2']),
+      jobAlreadyExistsOnServer: false,
+    });
+    expect(filtered.map(i => i.id)).toEqual(['i3']);
+
+    // Idempotent check when job with same __offlineQueueId already exists on server
+    expect(
+      selectOfflineItemsToPrint({
+        queuedItems: queued,
+        orderStatus: 'aberto',
+        serverItems: [item('i3')],
+        alreadyInPrintJobs: new Set(),
+        alreadyDispatchedLocally: new Set(),
+        jobAlreadyExistsOnServer: true,
+      }),
+    ).toEqual([]);
+
+    // Never prints canceled orders
+    expect(
+      selectOfflineItemsToPrint({
+        queuedItems: queued,
+        orderStatus: 'cancelado',
+        serverItems: [item('i3')],
+        alreadyInPrintJobs: new Set(),
+        alreadyDispatchedLocally: new Set(),
+      }),
+    ).toEqual([]);
   });
 });
