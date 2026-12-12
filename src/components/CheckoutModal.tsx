@@ -232,6 +232,11 @@ export function CheckoutModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, activeSubModal, remaining]);
 
+  const isMobile = useIsMobile();
+  // Tela cheia no mobile não é janela padrão: registra a própria camada de ESC.
+  useEscapeLayer(open && !!order && isMobile, onClose);
+  // Sub-telas (forma de pagamento) fecham antes do pagamento.
+  useEscapeLayer(open && !!order && activeSubModal !== 'list', () => setActiveSubModal('list'));
 
   if (!order) return null;
 
@@ -429,12 +434,6 @@ export function CheckoutModal({
   const cashSplit = splits.find(s => s.method === 'dinheiro');
   const cashChange = cashSplit && cashGiven ? parseBRLInput(cashGiven) - cashSplit.amount : 0;
   const shortOrderId = order.id.slice(0, 4);
-
-  const isMobile = useIsMobile();
-  // Tela cheia no mobile não é janela padrão: registra a própria camada de ESC.
-  useEscapeLayer(open && isMobile, onClose);
-  // Sub-telas (forma de pagamento) fecham antes do pagamento.
-  useEscapeLayer(open && activeSubModal !== 'list', () => setActiveSubModal('list'));
 
   const filteredCustomers = customers.filter(c =>
     (c.name || '').toLowerCase().includes(fiadoSearch.toLowerCase()) ||
