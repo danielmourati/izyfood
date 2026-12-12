@@ -132,7 +132,7 @@ const Produtos = () => {
   // Modal de Observações e Adicionais
   const [optsDialogOpen, setOptsDialogOpen] = useState(false);
   const [optSearch, setOptSearch] = useState('');
-  const [optMobileTab, setOptMobileTab] = useState<'notes' | 'borders' | 'additionals' | 'flavors'>('notes');
+  const [optMobileTab, setOptMobileTab] = useState<'additionals' | 'flavors' | 'borders' | 'notes'>('additionals');
   const [optFormOpen, setOptFormOpen] = useState(false);
   const [editingOptId, setEditingOptId] = useState<string | null>(null);
   const [optForm, setOptForm] = useState(emptyNoteOptionForm);
@@ -1636,7 +1636,7 @@ const Produtos = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Modal Central de Observações, Adicionais & Complementos (Kanban em 4 Colunas) */}
+      {/* Modal Central de Observações, Adicionais & Complementos (Kanban em Colunas) */}
       <Dialog
         open={optsDialogOpen}
         onOpenChange={open => {
@@ -1645,209 +1645,264 @@ const Produtos = () => {
         }}
       >
         <DialogContent className="max-w-[95vw] xl:max-w-7xl h-[88vh] flex flex-col p-0 overflow-hidden">
-          <DialogHeader className="px-5 py-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 pr-12 shrink-0">
-            <DialogTitle className="flex items-center gap-2 shrink-0">
-              <Tag className="h-4 w-4 text-primary" />
-              Observações, Adicionais & Complementos
-            </DialogTitle>
+          {(() => {
+            const allColumns = [
+              {
+                key: 'additionals' as const,
+                title: 'Adicionais',
+                shortTitle: 'Adicionais',
+                items: additionalItems,
+                totalCount: noteOptions.filter(
+                  o => o.type === 'complement' && !isBorderOption(o) && (!o.classification || o.classification === 'additional')
+                ).length,
+                addLabel: 'Novo',
+                fullAddLabel: 'Novo Adicional',
+                onAdd: () => openCreateOpt('complement', 'additional'),
+              },
+              {
+                key: 'flavors' as const,
+                title: 'Complementos / Sabores',
+                shortTitle: 'Complementos',
+                items: complementFlavorItems,
+                totalCount: noteOptions.filter(
+                  o => o.type === 'complement' && (o.classification === 'flavor' || o.classification === 'both')
+                ).length,
+                addLabel: 'Novo',
+                fullAddLabel: 'Novo Complemento / Sabor',
+                onAdd: () => openCreateOpt('complement', 'flavor'),
+              },
+              {
+                key: 'borders' as const,
+                title: 'Bordas',
+                shortTitle: 'Bordas',
+                items: borderItems,
+                totalCount: noteOptions.filter(o => o.type === 'complement' && isBorderOption(o)).length,
+                addLabel: 'Nova',
+                fullAddLabel: 'Nova Borda',
+                onAdd: () => openCreateOpt('complement', 'border'),
+              },
+              {
+                key: 'notes' as const,
+                title: 'Observações',
+                shortTitle: 'Observações',
+                items: noteItems,
+                totalCount: noteOptions.filter(o => o.type === 'note').length,
+                addLabel: 'Nova',
+                fullAddLabel: 'Nova Observação',
+                onAdd: () => openCreateOpt('note'),
+              },
+            ];
 
-            <div className="relative w-full sm:max-w-sm">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                value={optSearch}
-                onChange={e => setOptSearch(e.target.value)}
-                placeholder="Buscar observação, borda, adicional ou sabor..."
-                className="pl-9 pr-9 h-9 text-sm bg-background"
-              />
-              {optSearch && (
-                <button
-                  type="button"
-                  onClick={() => setOptSearch('')}
-                  aria-label="Limpar busca"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-0.5 rounded"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              )}
-            </div>
-          </DialogHeader>
+            const visibleColumns = allColumns.filter(c => c.items.length > 0);
+            const emptyRegisteredColumns = allColumns.filter(c => c.totalCount === 0);
+            const activeMobileKey = visibleColumns.some(c => c.key === optMobileTab)
+              ? optMobileTab
+              : (visibleColumns[0]?.key ?? 'additionals');
 
-          {/* Mobile column switcher */}
-          <div className="sm:hidden px-3 pt-3 pb-1 flex gap-1.5 overflow-x-auto shrink-0 border-b bg-muted/20">
-            {(
-              [
-                { key: 'notes', label: 'Observações', count: noteItems.length },
-                { key: 'borders', label: 'Bordas', count: borderItems.length },
-                { key: 'additionals', label: 'Adicionais', count: additionalItems.length },
-                { key: 'flavors', label: 'Sabores', count: complementFlavorItems.length },
-              ] as const
-            ).map(tab => (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setOptMobileTab(tab.key)}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
-                  optMobileTab === tab.key
-                    ? 'bg-foreground text-background'
-                    : 'bg-background text-muted-foreground border border-border'
-                }`}
-              >
-                {tab.label} ({tab.count})
-              </button>
-            ))}
-          </div>
+            const gridColsClass =
+              visibleColumns.length === 1
+                ? 'grid-cols-1 max-w-2xl mx-auto w-full'
+                : visibleColumns.length === 2
+                  ? 'grid-cols-1 sm:grid-cols-2'
+                  : visibleColumns.length === 3
+                    ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                    : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4';
 
-          {/* 4-column Kanban board (neutral, no column colors) */}
-          <div className="flex-1 min-h-0 p-3 sm:p-4 overflow-y-auto lg:overflow-hidden">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 h-full min-h-0">
-              {(
-                [
-                  {
-                    key: 'notes' as const,
-                    title: 'Observações',
-                    items: noteItems,
-                    addLabel: 'Nova',
-                    onAdd: () => openCreateOpt('note'),
-                    emptyText: optQuery ? 'Nenhum resultado.' : 'Nenhuma observação cadastrada.',
-                  },
-                  {
-                    key: 'borders' as const,
-                    title: 'Bordas',
-                    items: borderItems,
-                    addLabel: 'Nova',
-                    onAdd: () => openCreateOpt('complement', 'border'),
-                    emptyText: optQuery ? 'Nenhum resultado.' : 'Nenhuma borda cadastrada.',
-                  },
-                  {
-                    key: 'additionals' as const,
-                    title: 'Adicionais',
-                    items: additionalItems,
-                    addLabel: 'Novo',
-                    onAdd: () => openCreateOpt('complement', 'additional'),
-                    emptyText: optQuery ? 'Nenhum resultado.' : 'Nenhum adicional cadastrado.',
-                  },
-                  {
-                    key: 'flavors' as const,
-                    title: 'Complementos / Sabores',
-                    items: complementFlavorItems,
-                    addLabel: 'Novo',
-                    onAdd: () => openCreateOpt('complement', 'flavor'),
-                    emptyText: optQuery ? 'Nenhum resultado.' : 'Nenhum complemento ou sabor cadastrado.',
-                  },
-                ]
-              ).map(col => (
-                <section
-                  key={col.key}
-                  className={`flex flex-col rounded-xl border border-border bg-muted/25 min-h-[260px] lg:min-h-0 lg:h-full overflow-hidden ${
-                    optMobileTab !== col.key ? 'hidden sm:flex' : 'flex'
-                  }`}
-                >
-                  {/* Column header (fixed, neutral) */}
-                  <div className="px-3 py-2.5 border-b border-border bg-muted/40 flex items-center justify-between gap-2 shrink-0">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <h3 className="text-xs font-bold uppercase tracking-wide text-foreground truncate">
-                        {col.title}
-                      </h3>
-                      <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-background border border-border text-muted-foreground tabular-nums shrink-0">
-                        {col.items.length}
-                      </span>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-7 px-2 text-xs gap-1 shrink-0 bg-background"
-                      onClick={col.onAdd}
-                    >
-                      <Plus className="h-3.5 w-3.5" /> {col.addLabel}
-                    </Button>
-                  </div>
+            return (
+              <>
+                <DialogHeader className="px-5 py-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 pr-12 shrink-0">
+                  <DialogTitle className="flex items-center gap-2 shrink-0">
+                    <Tag className="h-4 w-4 text-primary" />
+                    Observações, Adicionais & Complementos
+                  </DialogTitle>
 
-                  {/* Column cards list (independent scroll) */}
-                  <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-                    {col.items.length === 0 ? (
-                      <p className="text-xs text-muted-foreground text-center py-6 px-2 border border-dashed border-border rounded-lg">
-                        {col.emptyText}
-                      </p>
-                    ) : (
-                      col.items.map(opt => (
-                        <div
-                          key={opt.id}
-                          className={`p-3 rounded-lg border border-border bg-card space-y-2 transition-opacity ${
-                            !opt.active ? 'opacity-60 bg-muted/20' : ''
-                          }`}
-                        >
-                          {/* Top row: name + price */}
-                          <div className="flex items-start justify-between gap-2">
-                            <p className="font-semibold text-sm text-foreground leading-snug break-words min-w-0">
-                              {opt.name}
-                            </p>
-                            {col.key !== 'notes' && (
-                              <span className="text-xs font-bold text-foreground tabular-nums whitespace-nowrap shrink-0">
-                                {opt.price > 0 ? `+ R$ ${fmt(opt.price)}` : 'Grátis'}
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Bottom row: metadata + actions */}
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50">
-                            <div className="flex items-center gap-1 flex-wrap min-w-0">
-                              <Badge variant={opt.active ? 'secondary' : 'outline'} className="text-[10px] px-1.5 py-0">
-                                {opt.active ? 'Ativo' : 'Inativo'}
-                              </Badge>
-                              {col.key === 'notes' && (
-                                <span className="text-[11px] text-muted-foreground truncate">
-                                  {opt.categoryIds.length === categories.length
-                                    ? 'Todas'
-                                    : `${opt.categoryIds.length} cat.`}
-                                </span>
-                              )}
-                              {col.key === 'borders' && (
-                                <Badge variant="outline" className="text-[10px] px-1.5 py-0">
-                                  {opt.price > 0 ? 'Paga' : 'Grátis'}
-                                </Badge>
-                              )}
-                              {col.key === 'flavors' && opt.classification === 'both' && (
-                                <Badge variant="outline" className="text-[10px] px-1.5 py-0">
-                                  Ambos
-                                </Badge>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-1 shrink-0">
-                              <Switch
-                                checked={opt.active !== false}
-                                onCheckedChange={checked => toggleOptActive(opt, checked)}
-                                aria-label={`${opt.active ? 'Desativar' : 'Ativar'} ${opt.name}`}
-                                className="scale-90"
-                              />
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-7 w-7"
-                                onClick={() => openEditOpt(opt)}
-                                title="Editar"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-7 w-7 text-destructive"
-                                onClick={() => deleteOpt(opt.id)}
-                                title="Excluir"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
-                          </div>
-                        </div>
-                      ))
+                  <div className="relative w-full sm:max-w-sm">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                    <Input
+                      value={optSearch}
+                      onChange={e => setOptSearch(e.target.value)}
+                      placeholder="Buscar observação, borda, adicional ou sabor..."
+                      className="pl-9 pr-9 h-9 text-sm bg-background"
+                    />
+                    {optSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setOptSearch('')}
+                        aria-label="Limpar busca"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-0.5 rounded"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
                     )}
                   </div>
-                </section>
-              ))}
-            </div>
-          </div>
+                </DialogHeader>
+
+                {/* Quick-add buttons for categories that don't have any items yet */}
+                {emptyRegisteredColumns.length > 0 && (
+                  <div className="px-5 py-2.5 border-b bg-muted/20 flex items-center gap-2 flex-wrap shrink-0">
+                    <span className="text-[11px] font-medium text-muted-foreground">Adicionar:</span>
+                    {emptyRegisteredColumns.map(col => (
+                      <Button
+                        key={col.key}
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2.5 text-xs gap-1 bg-background"
+                        onClick={col.onAdd}
+                      >
+                        <Plus className="h-3.5 w-3.5" /> {col.fullAddLabel}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Mobile column switcher (only visible columns) */}
+                {visibleColumns.length > 1 && (
+                  <div className="sm:hidden px-3 pt-3 pb-1 flex gap-1.5 overflow-x-auto shrink-0 border-b bg-muted/20">
+                    {visibleColumns.map(tab => (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        onClick={() => setOptMobileTab(tab.key)}
+                        className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
+                          activeMobileKey === tab.key
+                            ? 'bg-foreground text-background'
+                            : 'bg-background text-muted-foreground border border-border'
+                        }`}
+                      >
+                        {tab.shortTitle} ({tab.items.length})
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Kanban board (only columns with items, neutral styling) */}
+                <div className="flex-1 min-h-0 p-3 sm:p-4 overflow-y-auto lg:overflow-hidden">
+                  {visibleColumns.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center p-6 border border-dashed border-border rounded-xl text-muted-foreground">
+                      <p className="text-sm font-medium text-foreground">
+                        {optQuery
+                          ? `Nenhuma opção encontrada para "${optSearch.trim()}".`
+                          : 'Nenhuma observação, borda, adicional ou complemento cadastrado.'}
+                      </p>
+                      <p className="text-xs mt-1">
+                        {optQuery
+                          ? 'Tente outro termo de busca.'
+                          : 'Use os botões acima para cadastrar o primeiro item.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className={`grid ${gridColsClass} gap-3 h-full min-h-0`}>
+                      {visibleColumns.map(col => (
+                        <section
+                          key={col.key}
+                          className={`flex flex-col rounded-xl border border-border bg-muted/25 min-h-[260px] lg:min-h-0 lg:h-full overflow-hidden ${
+                            activeMobileKey !== col.key ? 'hidden sm:flex' : 'flex'
+                          }`}
+                        >
+                          {/* Column header (fixed, neutral) */}
+                          <div className="px-3 py-2.5 border-b border-border bg-muted/40 flex items-center justify-between gap-2 shrink-0">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <h3 className="text-xs font-bold uppercase tracking-wide text-foreground truncate">
+                                {col.title}
+                              </h3>
+                              <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-background border border-border text-muted-foreground tabular-nums shrink-0">
+                                {col.items.length}
+                              </span>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-xs gap-1 shrink-0 bg-background"
+                              onClick={col.onAdd}
+                            >
+                              <Plus className="h-3.5 w-3.5" /> {col.addLabel}
+                            </Button>
+                          </div>
+
+                          {/* Column cards list (independent scroll) */}
+                          <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+                            {col.items.map(opt => (
+                              <div
+                                key={opt.id}
+                                className={`p-3 rounded-lg border border-border bg-card space-y-2 transition-opacity ${
+                                  !opt.active ? 'opacity-60 bg-muted/20' : ''
+                                }`}
+                              >
+                                {/* Top row: name + price */}
+                                <div className="flex items-start justify-between gap-2">
+                                  <p className="font-semibold text-sm text-foreground leading-snug break-words min-w-0">
+                                    {opt.name}
+                                  </p>
+                                  {col.key !== 'notes' && (
+                                    <span className="text-xs font-bold text-foreground tabular-nums whitespace-nowrap shrink-0">
+                                      {opt.price > 0 ? `+ R$ ${fmt(opt.price)}` : 'Grátis'}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* Bottom row: metadata + actions */}
+                                <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50">
+                                  <div className="flex items-center gap-1 flex-wrap min-w-0">
+                                    <Badge variant={opt.active ? 'secondary' : 'outline'} className="text-[10px] px-1.5 py-0">
+                                      {opt.active ? 'Ativo' : 'Inativo'}
+                                    </Badge>
+                                    {col.key === 'notes' && (
+                                      <span className="text-[11px] text-muted-foreground truncate">
+                                        {opt.categoryIds.length === categories.length
+                                          ? 'Todas'
+                                          : `${opt.categoryIds.length} cat.`}
+                                      </span>
+                                    )}
+                                    {col.key === 'borders' && (
+                                      <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                                        {opt.price > 0 ? 'Paga' : 'Grátis'}
+                                      </Badge>
+                                    )}
+                                    {col.key === 'flavors' && opt.classification === 'both' && (
+                                      <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                                        Ambos
+                                      </Badge>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <Switch
+                                      checked={opt.active !== false}
+                                      onCheckedChange={checked => toggleOptActive(opt, checked)}
+                                      aria-label={`${opt.active ? 'Desativar' : 'Ativar'} ${opt.name}`}
+                                      className="scale-90"
+                                    />
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      className="h-7 w-7"
+                                      onClick={() => openEditOpt(opt)}
+                                      title="Editar"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      className="h-7 w-7 text-destructive"
+                                      onClick={() => deleteOpt(opt.id)}
+                                      title="Excluir"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </section>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 
