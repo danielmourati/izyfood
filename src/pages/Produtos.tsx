@@ -132,6 +132,7 @@ const Produtos = () => {
   // Modal de Observações e Adicionais
   const [optsDialogOpen, setOptsDialogOpen] = useState(false);
   const [optSearch, setOptSearch] = useState('');
+  const [optMobileTab, setOptMobileTab] = useState<'notes' | 'borders' | 'additionals' | 'flavors'>('notes');
   const [optFormOpen, setOptFormOpen] = useState(false);
   const [editingOptId, setEditingOptId] = useState<string | null>(null);
   const [optForm, setOptForm] = useState(emptyNoteOptionForm);
@@ -1635,7 +1636,7 @@ const Produtos = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Modal Central de Observações, Adicionais & Complementos */}
+      {/* Modal Central de Observações, Adicionais & Complementos (Kanban em 4 Colunas) */}
       <Dialog
         open={optsDialogOpen}
         onOpenChange={open => {
@@ -1643,50 +1644,14 @@ const Produtos = () => {
           if (!open) setOptSearch('');
         }}
       >
-        <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col p-0 overflow-hidden">
-          <DialogHeader className="p-5 border-b flex flex-row items-center justify-between">
-            <DialogTitle className="flex items-center gap-2">
+        <DialogContent className="max-w-[95vw] xl:max-w-7xl h-[88vh] flex flex-col p-0 overflow-hidden">
+          <DialogHeader className="px-5 py-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 pr-12 shrink-0">
+            <DialogTitle className="flex items-center gap-2 shrink-0">
               <Tag className="h-4 w-4 text-primary" />
               Observações, Adicionais & Complementos
             </DialogTitle>
-          </DialogHeader>
 
-          <div className="p-4 bg-muted/20 border-b space-y-3">
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                className="flex-1 gap-1 text-xs"
-                onClick={() => openCreateOpt('note')}
-              >
-                <Plus className="h-3.5 w-3.5" /> Nova Observação
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="flex-1 gap-1 text-xs"
-                onClick={() => openCreateOpt('complement', 'additional')}
-              >
-                <Plus className="h-3.5 w-3.5" /> Novo Adicional
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="flex-1 gap-1 text-xs"
-                onClick={() => openCreateOpt('complement', 'border')}
-              >
-                <Plus className="h-3.5 w-3.5" /> Nova Borda
-              </Button>
-              <Button
-                size="sm"
-                className="flex-1 gap-1 text-xs"
-                onClick={() => openCreateOpt('complement', 'flavor')}
-              >
-                <Plus className="h-3.5 w-3.5" /> Novo Complemento / Sabor
-              </Button>
-            </div>
-
-            <div className="relative">
+            <div className="relative w-full sm:max-w-sm">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input
                 value={optSearch}
@@ -1705,265 +1670,183 @@ const Produtos = () => {
                 </button>
               )}
             </div>
+          </DialogHeader>
+
+          {/* Mobile column switcher */}
+          <div className="sm:hidden px-3 pt-3 pb-1 flex gap-1.5 overflow-x-auto shrink-0 border-b bg-muted/20">
+            {(
+              [
+                { key: 'notes', label: 'Observações', count: noteItems.length },
+                { key: 'borders', label: 'Bordas', count: borderItems.length },
+                { key: 'additionals', label: 'Adicionais', count: additionalItems.length },
+                { key: 'flavors', label: 'Sabores', count: complementFlavorItems.length },
+              ] as const
+            ).map(tab => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setOptMobileTab(tab.key)}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
+                  optMobileTab === tab.key
+                    ? 'bg-foreground text-background'
+                    : 'bg-background text-muted-foreground border border-border'
+                }`}
+              >
+                {tab.label} ({tab.count})
+              </button>
+            ))}
           </div>
 
-          <div className="flex-1 overflow-y-auto p-5 space-y-6">
-            {optQuery &&
-              noteItems.length === 0 &&
-              borderItems.length === 0 &&
-              additionalItems.length === 0 &&
-              complementFlavorItems.length === 0 && (
-                <div className="text-center py-8 text-sm text-muted-foreground border border-dashed rounded-lg">
-                  Nenhuma opção encontrada para <strong>"{optSearch.trim()}"</strong>.
-                </div>
-              )}
-
-            {/* 1. Observações Livres */}
-            {(!optQuery || noteItems.length > 0) && (
-            <div>
-              <h3 className="text-xs font-semibold uppercase text-muted-foreground mb-2 flex items-center gap-1.5">
-                <span className="inline-block w-2 h-2 rounded-full bg-secondary" />
-                Observações ({noteItems.length})
-              </h3>
-              {noteItems.length === 0 ? (
-                <p className="text-xs text-muted-foreground text-center py-4 border border-dashed rounded-lg">
-                  Nenhuma observação cadastrada.
-                </p>
-              ) : (
-                <div className="grid gap-2">
-                  {noteItems.map(opt => (
-                    <div
-                      key={opt.id}
-                      className={`flex items-center justify-between p-3 border rounded-lg bg-card ${!opt.active ? 'opacity-60 bg-muted/15' : ''}`}
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <p className="font-semibold text-sm text-foreground">{opt.name}</p>
-                          <Badge variant={opt.active ? 'secondary' : 'outline'} className="text-[10px]">
-                            {opt.active ? 'Ativo' : 'Inativo'}
-                          </Badge>
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          {opt.categoryIds.length === categories.length
-                            ? 'Todas as categorias'
-                            : `${opt.categoryIds.length} categoria(s)`}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Switch
-                          checked={opt.active !== false}
-                          onCheckedChange={checked => toggleOptActive(opt, checked)}
-                          aria-label={`${opt.active ? 'Desativar' : 'Ativar'} ${opt.name}`}
-                        />
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7"
-                          onClick={() => openEditOpt(opt)}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-destructive"
-                          onClick={() => deleteOpt(opt.id)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
+          {/* 4-column Kanban board (neutral, no column colors) */}
+          <div className="flex-1 min-h-0 p-3 sm:p-4 overflow-y-auto lg:overflow-hidden">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 h-full min-h-0">
+              {(
+                [
+                  {
+                    key: 'notes' as const,
+                    title: 'Observações',
+                    items: noteItems,
+                    addLabel: 'Nova',
+                    onAdd: () => openCreateOpt('note'),
+                    emptyText: optQuery ? 'Nenhum resultado.' : 'Nenhuma observação cadastrada.',
+                  },
+                  {
+                    key: 'borders' as const,
+                    title: 'Bordas',
+                    items: borderItems,
+                    addLabel: 'Nova',
+                    onAdd: () => openCreateOpt('complement', 'border'),
+                    emptyText: optQuery ? 'Nenhum resultado.' : 'Nenhuma borda cadastrada.',
+                  },
+                  {
+                    key: 'additionals' as const,
+                    title: 'Adicionais',
+                    items: additionalItems,
+                    addLabel: 'Novo',
+                    onAdd: () => openCreateOpt('complement', 'additional'),
+                    emptyText: optQuery ? 'Nenhum resultado.' : 'Nenhum adicional cadastrado.',
+                  },
+                  {
+                    key: 'flavors' as const,
+                    title: 'Complementos / Sabores',
+                    items: complementFlavorItems,
+                    addLabel: 'Novo',
+                    onAdd: () => openCreateOpt('complement', 'flavor'),
+                    emptyText: optQuery ? 'Nenhum resultado.' : 'Nenhum complemento ou sabor cadastrado.',
+                  },
+                ]
+              ).map(col => (
+                <section
+                  key={col.key}
+                  className={`flex flex-col rounded-xl border border-border bg-muted/25 min-h-[260px] lg:min-h-0 lg:h-full overflow-hidden ${
+                    optMobileTab !== col.key ? 'hidden sm:flex' : 'flex'
+                  }`}
+                >
+                  {/* Column header (fixed, neutral) */}
+                  <div className="px-3 py-2.5 border-b border-border bg-muted/40 flex items-center justify-between gap-2 shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h3 className="text-xs font-bold uppercase tracking-wide text-foreground truncate">
+                        {col.title}
+                      </h3>
+                      <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-background border border-border text-muted-foreground tabular-nums shrink-0">
+                        {col.items.length}
+                      </span>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            )}
-
-            {/* 2. Bordas (Grátis e Pagas) */}
-            {(!optQuery || borderItems.length > 0) && (
-            <div>
-              <h3 className="text-xs font-semibold uppercase text-muted-foreground mb-2 flex items-center gap-1.5">
-                <span className="inline-block w-2 h-2 rounded-full bg-purple-500" />
-                Bordas — Grátis e Pagas ({borderItems.length})
-              </h3>
-              {borderItems.length === 0 ? (
-                <p className="text-xs text-muted-foreground text-center py-4 border border-dashed rounded-lg">
-                  Nenhuma borda cadastrada.
-                </p>
-              ) : (
-                <div className="grid gap-2">
-                  {borderItems.map(opt => (
-                    <div
-                      key={opt.id}
-                      className={`flex items-center justify-between p-3 border rounded-lg bg-card ${!opt.active ? 'opacity-60 bg-muted/15' : ''}`}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-xs gap-1 shrink-0 bg-background"
+                      onClick={col.onAdd}
                     >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <p className="font-semibold text-sm text-foreground">{opt.name}</p>
-                          <Badge variant="secondary" className="text-[10px]">
-                            {opt.price > 0 ? 'Borda Paga' : 'Borda Grátis'}
-                          </Badge>
-                          <Badge variant={opt.active ? 'secondary' : 'outline'} className="text-[10px]">
-                            {opt.active ? 'Ativo' : 'Inativo'}
-                          </Badge>
-                        </div>
-                        <p className="text-xs font-bold text-primary tabular-nums mt-0.5">
-                          {opt.price > 0 ? `+ R$ ${fmt(opt.price)}` : 'Grátis (R$ 0,00)'}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Switch
-                          checked={opt.active !== false}
-                          onCheckedChange={checked => toggleOptActive(opt, checked)}
-                          aria-label={`${opt.active ? 'Desativar' : 'Ativar'} ${opt.name}`}
-                        />
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7"
-                          onClick={() => openEditOpt(opt)}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-destructive"
-                          onClick={() => deleteOpt(opt.id)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            )}
+                      <Plus className="h-3.5 w-3.5" /> {col.addLabel}
+                    </Button>
+                  </div>
 
-            {/* 3. Adicionais */}
-            {(!optQuery || additionalItems.length > 0) && (
-            <div>
-              <h3 className="text-xs font-semibold uppercase text-muted-foreground mb-2 flex items-center gap-1.5">
-                <span className="inline-block w-2 h-2 rounded-full bg-primary" />
-                Adicionais ({additionalItems.length})
-              </h3>
-              {additionalItems.length === 0 ? (
-                <p className="text-xs text-muted-foreground text-center py-4 border border-dashed rounded-lg">
-                  Nenhum adicional cadastrado.
-                </p>
-              ) : (
-                <div className="grid gap-2">
-                  {additionalItems.map(opt => (
-                    <div
-                      key={opt.id}
-                      className={`flex items-center justify-between p-3 border rounded-lg bg-card ${!opt.active ? 'opacity-60 bg-muted/15' : ''}`}
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <p className="font-semibold text-sm text-foreground">{opt.name}</p>
-                          <Badge variant="secondary" className="text-[10px]">
-                            Adicional
-                          </Badge>
-                          <Badge variant={opt.active ? 'secondary' : 'outline'} className="text-[10px]">
-                            {opt.active ? 'Ativo' : 'Inativo'}
-                          </Badge>
-                        </div>
-                        <p className="text-xs font-bold text-primary tabular-nums mt-0.5">
-                          + R$ {fmt(opt.price)}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Switch
-                          checked={opt.active !== false}
-                          onCheckedChange={checked => toggleOptActive(opt, checked)}
-                          aria-label={`${opt.active ? 'Desativar' : 'Ativar'} ${opt.name}`}
-                        />
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7"
-                          onClick={() => openEditOpt(opt)}
+                  {/* Column cards list (independent scroll) */}
+                  <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+                    {col.items.length === 0 ? (
+                      <p className="text-xs text-muted-foreground text-center py-6 px-2 border border-dashed border-border rounded-lg">
+                        {col.emptyText}
+                      </p>
+                    ) : (
+                      col.items.map(opt => (
+                        <div
+                          key={opt.id}
+                          className={`p-3 rounded-lg border border-border bg-card space-y-2 transition-opacity ${
+                            !opt.active ? 'opacity-60 bg-muted/20' : ''
+                          }`}
                         >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-destructive"
-                          onClick={() => deleteOpt(opt.id)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            )}
+                          {/* Top row: name + price */}
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="font-semibold text-sm text-foreground leading-snug break-words min-w-0">
+                              {opt.name}
+                            </p>
+                            {col.key !== 'notes' && (
+                              <span className="text-xs font-bold text-foreground tabular-nums whitespace-nowrap shrink-0">
+                                {opt.price > 0 ? `+ R$ ${fmt(opt.price)}` : 'Grátis'}
+                              </span>
+                            )}
+                          </div>
 
-            {/* 3. Complementos e Sabores */}
-            {(!optQuery || complementFlavorItems.length > 0) && (
-            <div>
-              <h3 className="text-xs font-semibold uppercase text-muted-foreground mb-2 flex items-center gap-1.5">
-                <span className="inline-block w-2 h-2 rounded-full bg-amber-500" />
-                Complementos e Sabores ({complementFlavorItems.length})
-              </h3>
-              {complementFlavorItems.length === 0 ? (
-                <p className="text-xs text-muted-foreground text-center py-4 border border-dashed rounded-lg">
-                  Nenhum complemento ou sabor cadastrado.
-                </p>
-              ) : (
-                <div className="grid gap-2">
-                  {complementFlavorItems.map(opt => (
-                    <div
-                      key={opt.id}
-                      className={`flex items-center justify-between p-3 border rounded-lg bg-card ${!opt.active ? 'opacity-60 bg-muted/15' : ''}`}
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <p className="font-semibold text-sm text-foreground">{opt.name}</p>
-                          <Badge variant="secondary" className="text-[10px]">
-                            {opt.classification === 'both' ? 'Ambos (Adicional & Sabor)' : 'Complemento / Sabor'}
-                          </Badge>
-                          <Badge variant={opt.active ? 'secondary' : 'outline'} className="text-[10px]">
-                            {opt.active ? 'Ativo' : 'Inativo'}
-                          </Badge>
+                          {/* Bottom row: metadata + actions */}
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50">
+                            <div className="flex items-center gap-1 flex-wrap min-w-0">
+                              <Badge variant={opt.active ? 'secondary' : 'outline'} className="text-[10px] px-1.5 py-0">
+                                {opt.active ? 'Ativo' : 'Inativo'}
+                              </Badge>
+                              {col.key === 'notes' && (
+                                <span className="text-[11px] text-muted-foreground truncate">
+                                  {opt.categoryIds.length === categories.length
+                                    ? 'Todas'
+                                    : `${opt.categoryIds.length} cat.`}
+                                </span>
+                              )}
+                              {col.key === 'borders' && (
+                                <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                                  {opt.price > 0 ? 'Paga' : 'Grátis'}
+                                </Badge>
+                              )}
+                              {col.key === 'flavors' && opt.classification === 'both' && (
+                                <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                                  Ambos
+                                </Badge>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <Switch
+                                checked={opt.active !== false}
+                                onCheckedChange={checked => toggleOptActive(opt, checked)}
+                                aria-label={`${opt.active ? 'Desativar' : 'Ativar'} ${opt.name}`}
+                                className="scale-90"
+                              />
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7"
+                                onClick={() => openEditOpt(opt)}
+                                title="Editar"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-destructive"
+                                onClick={() => deleteOpt(opt.id)}
+                                title="Excluir"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </div>
                         </div>
-                        <p className="text-xs font-bold text-primary tabular-nums mt-0.5">
-                          + R$ {fmt(opt.price)}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Switch
-                          checked={opt.active !== false}
-                          onCheckedChange={checked => toggleOptActive(opt, checked)}
-                          aria-label={`${opt.active ? 'Desativar' : 'Ativar'} ${opt.name}`}
-                        />
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7"
-                          onClick={() => openEditOpt(opt)}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-destructive"
-                          onClick={() => deleteOpt(opt.id)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                      ))
+                    )}
+                  </div>
+                </section>
+              ))}
             </div>
-            )}
           </div>
         </DialogContent>
       </Dialog>
