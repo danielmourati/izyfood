@@ -26,7 +26,7 @@ import NotFound from "./pages/NotFound";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { TenantGate } from "@/components/TenantGate";
-import { isVouchersEnabled } from "@/lib/voucher-feature";
+import { isVouchersEnabledForContext } from "@/lib/voucher-feature";
 
 const queryClient = new QueryClient();
 
@@ -85,8 +85,8 @@ function TenantRoutes() {
         <Route
           path="/fichas"
           element={
-            <ProtectedRoute adminOnly permissionKey="use_counter">
-              {isVouchersEnabled(user?.tenantSlug) ? <Fichas /> : <Navigate to={`/${slug}`} replace />}
+            <ProtectedRoute>
+              {isVouchersEnabledForContext(slug, user?.tenantSlug) ? <Fichas /> : <Navigate to={`/${slug}`} replace />}
             </ProtectedRoute>
           }
         />

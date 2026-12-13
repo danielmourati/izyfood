@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/contexts/StoreContext';
 import { useAttendantPermissions } from '@/hooks/use-attendant-permissions';
@@ -13,7 +14,7 @@ import {
   Package, Boxes, Users, BarChart3, Settings, Lock, Unlock, ChevronRight, Ticket,
 } from 'lucide-react';
 import { TenantUnitBadge } from '@/components/TenantUnitBadge';
-import { isVouchersEnabled } from '@/lib/voucher-feature';
+import { isVouchersEnabledForContext } from '@/lib/voucher-feature';
 
 type SectionColor = 'vendas' | 'cadastros' | 'gestao';
 
@@ -46,7 +47,7 @@ const sectionStyles: Record<SectionColor, { dot: string; title: string; card: st
   },
 };
 
-const ShortcutCard: React.FC<{ icon: React.ElementType; label: string; color: SectionColor; onClick: () => void }> = ({ icon: Icon, label, color, onClick }) => {
+const ShortcutCard: React.FC<{ icon: React.ElementType; label: string; color: SectionColor; className?: string; onClick: () => void }> = ({ icon: Icon, label, color, className, onClick }) => {
   const s = sectionStyles[color];
   return (
     <button
@@ -54,6 +55,7 @@ const ShortcutCard: React.FC<{ icon: React.ElementType; label: string; color: Se
       className={cn(
         'group flex flex-col items-center justify-center gap-2 rounded-2xl border-2 active:scale-95 transition-all py-6 sm:py-7 shadow-sm hover:shadow-md min-h-[104px]',
         s.card,
+        className,
       )}
     >
       <Icon className={cn('h-7 w-7 sm:h-8 sm:w-8 transition-colors', s.icon)} strokeWidth={2.25} />
@@ -74,6 +76,7 @@ function readCachedHomeCashStatus(tenantId?: string): { open: boolean; openedAt?
 
 const Home: React.FC = () => {
   const navigate = useTenantNavigate();
+  const { slug: routeSlug } = useParams<{ slug?: string }>();
   const { user, isAdmin } = useAuth();
   const { isCashRegisterOpen, offlineFirstEnabled, isOnline } = useStore();
   const { permissions } = useAttendantPermissions();
@@ -142,7 +145,7 @@ const Home: React.FC = () => {
       label: 'Fichas',
       icon: Ticket,
       to: '/fichas',
-      show: isVouchersEnabled(user?.tenantSlug) && (isAdmin || !!permissions.use_counter),
+      show: isVouchersEnabledForContext(routeSlug, user?.tenantSlug),
     },
   ].filter(s => s.show);
 
@@ -253,13 +256,14 @@ const Home: React.FC = () => {
           <span className={cn('inline-block w-2 h-2 rounded-full', vendasStyle.dot)} />
           Vendas
         </h2>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className={cn('grid gap-3', vendas.length === 3 ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-4')}>
           {vendas.map(item => (
             <ShortcutCard
               key={item.key}
               icon={item.icon}
               label={item.label}
               color="vendas"
+              className={item.key === 'fichas' && vendas.length === 3 ? 'col-span-2 sm:col-span-1' : undefined}
               onClick={() => navigate(item.to)}
             />
           ))}

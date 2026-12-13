@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Ticket, Search, Plus, Minus, Trash2, Printer, CheckCircle2, RefreshCw, Scissors, ShoppingBag, History } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { Ticket, Search, Plus, Minus, Trash2, Printer, CheckCircle2, RefreshCw, Scissors, ShoppingBag, History, X, ChevronUp } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/contexts/StoreContext';
@@ -16,6 +17,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { Order, OrderItem, Product } from '@/types';
 import {
@@ -38,7 +40,9 @@ const STATUS_BADGE: Record<VoucherStatus, { label: string; variant: 'default' | 
 };
 
 export default function Fichas() {
+  const { slug: routeSlug } = useParams<{ slug?: string }>();
   const { user, isAdmin } = useAuth();
+  const effectiveSlug = routeSlug || user?.tenantSlug;
   const { products, categories } = useStore();
   const { printVouchers, printBill } = usePrinter();
 
@@ -50,6 +54,11 @@ export default function Fichas() {
 
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [draftOrder, setDraftOrder] = useState<Order | null>(null);
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
+  const [qtyDrafts, setQtyDrafts] = useState<Record<string, string>>({});
+
+  const pageScrollRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [history, setHistory] = useState<ConsumptionVoucher[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -98,8 +107,18 @@ export default function Fichas() {
     [cart],
   );
 
+  const clearQtyDraft = (productId: string) => {
+    setQtyDrafts(prev => {
+      if (!(productId in prev)) return prev;
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+  };
+
   const addQuantity = (product: Product, delta: number) => {
     if (delta <= 0) return;
+    clearQtyDraft(product.id);
     setCart(prev => {
       const idx = prev.findIndex(c => c.product.id === product.id);
       if (idx === -1) return [...prev, { product, quantity: delta }];
@@ -107,21 +126,48 @@ export default function Fichas() {
     });
   };
 
-  const setItemQuantity = (productId: string, rawQty: number) => {
+  const setItemQuantity = (productId: string, rawQty: number, keepDraft = false) => {
     const qty = Math.floor(rawQty);
+    if (!keepDraft) {
+      clearQtyDraft(productId);
+    }
     if (!Number.isFinite(qty) || qty <= 0) {
+      clearQtyDraft(productId);
       setCart(prev => prev.filter(c => c.product.id !== productId));
       return;
     }
     setCart(prev => prev.map(c => (c.product.id === productId ? { ...c, quantity: qty } : c)));
   };
 
+  const decrementProduct = (productId: string) => {
+    const current = cart.find(c => c.product.id === productId);
+    if (!current) return;
+    setItemQuantity(productId, current.quantity - 1);
+  };
+
   const removeFromCart = (productId: string) => {
+    clearQtyDraft(productId);
     setCart(prev => prev.filter(c => c.product.id !== productId));
+  };
+
+  const clearCart = () => {
+    setQtyDrafts({});
+    setCart([]);
+  };
+
+  const handleAddMoreItems = () => {
+    setMobileCartOpen(false);
+    setSearch('');
+    setSelectedCategoryId('all');
+    pageScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 60);
   };
 
   const handleOpenCheckout = () => {
     if (!user?.tenantId || cart.length === 0) return;
+    setMobileCartOpen(false);
     const orderItems: OrderItem[] = cart.map(c => ({
       id: crypto.randomUUID(),
       productId: c.product.id,
@@ -199,7 +245,7 @@ export default function Fichas() {
     }
 
     const receipts = vouchers.map(v =>
-      voucherToReceiptData(v, { tenantSlug: user?.tenantSlug, storeName: user?.tenantName }),
+      voucherToReceiptData(v, { tenantSlug: effectiveSlug, storeName: user?.tenantName }),
     );
     try {
       const printRes = await printVouchers(receipts);
@@ -235,6 +281,7 @@ export default function Fichas() {
     });
 
     setCart([]);
+    setQtyDrafts({});
     setDraftOrder(null);
     void loadHistory();
   };
@@ -258,7 +305,7 @@ export default function Fichas() {
 
     try {
       const receipts = targets.map(v =>
-        voucherToReceiptData(v, { isReprint: true, tenantSlug: user?.tenantSlug, storeName: user?.tenantName }),
+        voucherToReceiptData(v, { isReprint: true, tenantSlug: effectiveSlug, storeName: user?.tenantName }),
       );
       const res = await printVouchers(receipts);
       if (res?.ok === false && !res?.queued) {
@@ -334,8 +381,152 @@ export default function Fichas() {
     }));
   }, [filteredHistory]);
 
+  const renderCartContent = (surface: 'desktop' | 'mobile') => {
+    const switchId = `voucher-print-summary-${surface}`;
+    return (
+      <div className="space-y-4">
+        {cart.length === 0 ? (
+          <div className="rounded-lg border border-dashed p-6 text-center text-xs text-muted-foreground">
+            Selecione os itens e quantidades ao lado (ex.: +10 cervejas, +5 drinks) para gerar as fichas.
+          </div>
+        ) : (
+          <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+            {cart.map(item => {
+              const draftValue = qtyDrafts[item.product.id] ?? String(item.quantity);
+              return (
+                <div key={item.product.id} className="rounded-lg border p-2.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold leading-tight">{item.product.name}</p>
+                      <p className="text-xs text-muted-foreground">
+                        Unit: R$ {fmt(item.product.price)} · Subtotal: <span className="font-semibold text-foreground">R$ {fmt(Number(item.product.price) * item.quantity)}</span>
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="h-7 w-7 text-destructive shrink-0"
+                      onClick={() => removeFromCart(item.product.id)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="outline"
+                      className="h-7 w-7"
+                      onClick={() => setItemQuantity(item.product.id, item.quantity - 1)}
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </Button>
+                    <Input
+                      type="number"
+                      min={1}
+                      value={draftValue}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setQtyDrafts(prev => ({ ...prev, [item.product.id]: raw }));
+                        const parsed = parseInt(raw, 10);
+                        if (Number.isFinite(parsed) && parsed >= 1) {
+                          setItemQuantity(item.product.id, parsed, true);
+                        }
+                      }}
+                      onBlur={(e) => {
+                        const parsed = parseInt(e.target.value, 10);
+                        const committed = Number.isFinite(parsed) && parsed >= 1 ? parsed : item.quantity;
+                        setItemQuantity(item.product.id, committed);
+                      }}
+                      className="h-7 w-20 text-center font-bold tabular-nums"
+                    />
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="outline"
+                      className="h-7 w-7"
+                      onClick={() => setItemQuantity(item.product.id, item.quantity + 1)}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </Button>
+                    <span className="text-[11px] text-muted-foreground ml-auto">
+                      {item.quantity} ficha{item.quantity > 1 ? 's' : ''}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {cart.length > 0 && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleAddMoreItems}
+            className="w-full gap-1.5 border-dashed border-primary/50 text-primary hover:bg-primary/5"
+          >
+            <Plus className="h-4 w-4" />
+            Adicionar mais itens
+          </Button>
+        )}
+
+        <div className="rounded-lg bg-muted/60 p-3 space-y-1.5 text-sm">
+          <div className="flex justify-between text-xs text-muted-foreground">
+            <span>Produtos diferentes no lote</span>
+            <span className="font-bold text-foreground tabular-nums">{cart.length}</span>
+          </div>
+          <div className="flex justify-between text-xs text-muted-foreground">
+            <span>Fichas individuais a imprimir</span>
+            <span className="font-bold text-foreground tabular-nums">{totalVouchersCount}</span>
+          </div>
+          <div className="flex justify-between items-baseline">
+            <span className="font-semibold">Total a pagar</span>
+            <span className="text-lg font-extrabold text-primary tabular-nums">R$ {fmt(totalAmount)}</span>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 rounded-lg border p-2.5">
+          <Label htmlFor={switchId} className="text-xs cursor-pointer">
+            Imprimir também resumo do pagamento
+          </Label>
+          <Switch
+            id={switchId}
+            checked={alsoPrintSummary}
+            onCheckedChange={setAlsoPrintSummary}
+          />
+        </div>
+
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={cart.length === 0}
+            onClick={clearCart}
+            className="shrink-0"
+          >
+            Limpar
+          </Button>
+          <Button
+            type="button"
+            disabled={cart.length === 0}
+            onClick={handleOpenCheckout}
+            className="flex-1 gap-2 font-bold"
+          >
+            <Printer className="h-4 w-4" />
+            Pagar e Emitir {totalVouchersCount > 0 ? `${totalVouchersCount} Ficha${totalVouchersCount > 1 ? 's' : ''}` : 'Fichas'}
+          </Button>
+        </div>
+      </div>
+    );
+  };
+
   return (
-    <div className="h-full overflow-y-auto p-4 md:p-6 space-y-4">
+    <div
+      ref={pageScrollRef}
+      className={`h-full overflow-y-auto p-4 md:p-6 space-y-4 ${activeTab === 'emitir' && cart.length > 0 ? 'pb-28 lg:pb-6' : ''}`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
@@ -365,11 +556,25 @@ export default function Fichas() {
               <div className="relative">
                 <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
                 <Input
+                  ref={searchInputRef}
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Buscar cerveja, drink, dose, petisco..."
-                  className="pl-9"
+                  className="pl-9 pr-9"
                 />
+                {search && (
+                  <button
+                    type="button"
+                    aria-label="Limpar busca"
+                    onClick={() => {
+                      setSearch('');
+                      searchInputRef.current?.focus();
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-0.5"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
 
               <div className="flex flex-wrap gap-1.5">
@@ -413,7 +618,18 @@ export default function Fichas() {
                             </Badge>
                           )}
                         </div>
-                        <div className="grid grid-cols-3 gap-1.5">
+                        <div className={`grid gap-1.5 ${inCart ? 'grid-cols-4' : 'grid-cols-3'}`}>
+                          {inCart && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs font-bold text-destructive hover:text-destructive"
+                              onClick={() => decrementProduct(prod.id)}
+                            >
+                              -1
+                            </Button>
+                          )}
                           <Button type="button" size="sm" variant="outline" className="h-8 text-xs font-bold" onClick={() => addQuantity(prod, 1)}>
                             +1
                           </Button>
@@ -436,120 +652,26 @@ export default function Fichas() {
               </div>
             </div>
 
-            {/* Resumo do Lote */}
-            <Card className="lg:col-span-5 xl:col-span-4 sticky top-4">
+            {/* Resumo do Lote (Desktop) */}
+            <Card className="hidden lg:block lg:col-span-5 xl:col-span-4 sticky top-4">
               <CardHeader className="pb-3">
-                <CardTitle className="text-base flex items-center justify-between">
-                  <span>Lote de Fichas</span>
-                  <Badge variant="outline" className="gap-1">
+                <CardTitle className="text-base flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span>Lote de Fichas</span>
+                    {cart.length > 0 && (
+                      <span className="text-xs font-normal text-muted-foreground">
+                        ({cart.length} {cart.length === 1 ? 'item' : 'itens'})
+                      </span>
+                    )}
+                  </div>
+                  <Badge variant="outline" className="gap-1 shrink-0">
                     <Scissors className="h-3 w-3" />
                     {totalVouchersCount} corte{totalVouchersCount === 1 ? '' : 's'}
                   </Badge>
                 </CardTitle>
               </CardHeader>
-              <CardContent className="space-y-4">
-                {cart.length === 0 ? (
-                  <div className="rounded-lg border border-dashed p-6 text-center text-xs text-muted-foreground">
-                    Selecione os itens e quantidades ao lado (ex.: +10 cervejas, +5 drinks) para gerar as fichas.
-                  </div>
-                ) : (
-                  <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-                    {cart.map(item => (
-                      <div key={item.product.id} className="rounded-lg border p-2.5 space-y-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="text-sm font-semibold leading-tight">{item.product.name}</p>
-                            <p className="text-xs text-muted-foreground">
-                              Unit: R$ {fmt(item.product.price)} · Subtotal: <span className="font-semibold text-foreground">R$ {fmt(Number(item.product.price) * item.quantity)}</span>
-                            </p>
-                          </div>
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            className="h-7 w-7 text-destructive shrink-0"
-                            onClick={() => removeFromCart(item.product.id)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="outline"
-                            className="h-7 w-7"
-                            onClick={() => setItemQuantity(item.product.id, item.quantity - 1)}
-                          >
-                            <Minus className="h-3.5 w-3.5" />
-                          </Button>
-                          <Input
-                            type="number"
-                            min={1}
-                            value={item.quantity}
-                            onChange={(e) => setItemQuantity(item.product.id, Number(e.target.value))}
-                            className="h-7 w-20 text-center font-bold tabular-nums"
-                          />
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="outline"
-                            className="h-7 w-7"
-                            onClick={() => setItemQuantity(item.product.id, item.quantity + 1)}
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                          </Button>
-                          <span className="text-[11px] text-muted-foreground ml-auto">
-                            {item.quantity} ficha{item.quantity > 1 ? 's' : ''}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="rounded-lg bg-muted/60 p-3 space-y-1.5 text-sm">
-                  <div className="flex justify-between text-xs text-muted-foreground">
-                    <span>Fichas individuais a imprimir</span>
-                    <span className="font-bold text-foreground tabular-nums">{totalVouchersCount}</span>
-                  </div>
-                  <div className="flex justify-between items-baseline">
-                    <span className="font-semibold">Total a pagar</span>
-                    <span className="text-lg font-extrabold text-primary tabular-nums">R$ {fmt(totalAmount)}</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 rounded-lg border p-2.5">
-                  <Label htmlFor="voucher-print-summary" className="text-xs cursor-pointer">
-                    Imprimir também resumo do pagamento
-                  </Label>
-                  <Switch
-                    id="voucher-print-summary"
-                    checked={alsoPrintSummary}
-                    onCheckedChange={setAlsoPrintSummary}
-                  />
-                </div>
-
-                <div className="flex gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={cart.length === 0}
-                    onClick={() => setCart([])}
-                    className="shrink-0"
-                  >
-                    Limpar
-                  </Button>
-                  <Button
-                    type="button"
-                    disabled={cart.length === 0}
-                    onClick={handleOpenCheckout}
-                    className="flex-1 gap-2 font-bold"
-                  >
-                    <Printer className="h-4 w-4" />
-                    Pagar e Emitir {totalVouchersCount > 0 ? `${totalVouchersCount} Ficha${totalVouchersCount > 1 ? 's' : ''}` : 'Fichas'}
-                  </Button>
-                </div>
+              <CardContent>
+                {renderCartContent('desktop')}
               </CardContent>
             </Card>
           </div>
@@ -669,6 +791,62 @@ export default function Fichas() {
           )}
         </TabsContent>
       </Tabs>
+
+      {activeTab === 'emitir' && cart.length > 0 && (
+        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 border-t bg-background/95 backdrop-blur px-3 py-2.5 shadow-lg">
+          <div className="flex items-center justify-between gap-2 max-w-3xl mx-auto">
+            <button
+              type="button"
+              onClick={() => setMobileCartOpen(true)}
+              className="flex flex-col items-start text-left min-w-0"
+            >
+              <span className="text-[11px] text-muted-foreground flex items-center gap-1">
+                <span>
+                  {cart.length} {cart.length === 1 ? 'item' : 'itens'} · {totalVouchersCount} {totalVouchersCount === 1 ? 'ficha' : 'fichas'}
+                </span>
+                <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+              </span>
+              <span className="text-base font-extrabold text-primary tabular-nums">
+                R$ {fmt(totalAmount)}
+              </span>
+            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setMobileCartOpen(true)}
+              >
+                Ver lote
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleOpenCheckout}
+                className="gap-1.5 font-bold"
+              >
+                <Printer className="h-4 w-4" />
+                Pagar ({totalVouchersCount})
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <Sheet open={mobileCartOpen} onOpenChange={setMobileCartOpen}>
+        <SheetContent side="bottom" className="max-h-[85vh] overflow-y-auto rounded-t-2xl px-4 pb-6 pt-4">
+          <SheetHeader className="pb-3 text-left">
+            <SheetTitle className="flex items-center justify-between pr-6 text-base">
+              <span>Lote de Fichas</span>
+              <Badge variant="outline" className="gap-1">
+                <Scissors className="h-3 w-3" />
+                {totalVouchersCount} corte{totalVouchersCount === 1 ? '' : 's'}
+              </Badge>
+            </SheetTitle>
+          </SheetHeader>
+          {renderCartContent('mobile')}
+        </SheetContent>
+      </Sheet>
 
       <CheckoutModal
         open={checkoutOpen}

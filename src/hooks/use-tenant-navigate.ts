@@ -1,6 +1,6 @@
 import { useAuth } from '@/contexts/AuthContext';
 import { useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 
 /**
  * Returns a navigate function that auto-prefixes paths with the tenant slug.
@@ -9,8 +9,9 @@ import { useNavigate } from 'react-router-dom';
  */
 export function useTenantNavigate() {
   const { user } = useAuth();
+  const { slug: routeSlug } = useParams<{ slug?: string }>();
   const nav = useNavigate();
-  const slug = user?.tenantSlug || '';
+  const slug = routeSlug || user?.tenantSlug || '';
 
   return useCallback(
     (to: string, options?: { replace?: boolean }) => {
@@ -34,5 +35,6 @@ export function useTenantNavigate() {
  */
 export function useTenantBasePath() {
   const { user } = useAuth();
-  return `/${user?.tenantSlug || ''}`;
+  const { slug: routeSlug } = useParams<{ slug?: string }>();
+  return `/${routeSlug || user?.tenantSlug || ''}`;
 }

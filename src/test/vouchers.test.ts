@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PIAUAI_VOUCHER_LOSS_DISCLAIMER,
   isVouchersEnabled,
+  isVouchersEnabledForContext,
   usesMinimalPiauaiVoucherLayout,
 } from '@/lib/voucher-feature';
 import {
@@ -46,6 +47,14 @@ describe('Vouchers feature flag (tenant piauai only)', () => {
     expect(isVouchersEnabled('zezinho')).toBe(false);
     expect(isVouchersEnabled(null)).toBe(false);
     expect(isVouchersEnabled(undefined)).toBe(false);
+  });
+
+  it('enables vouchers via either route slug or user tenantSlug context', () => {
+    expect(isVouchersEnabledForContext('piauai', 'default')).toBe(true);
+    expect(isVouchersEnabledForContext(undefined, 'piauai')).toBe(true);
+    expect(isVouchersEnabledForContext('piauai', 'piauai')).toBe(true);
+    expect(isVouchersEnabledForContext('loja-padrao', 'loja-padrao')).toBe(false);
+    expect(isVouchersEnabledForContext(undefined, undefined)).toBe(false);
   });
 });
 

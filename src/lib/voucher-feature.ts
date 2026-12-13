@@ -13,6 +13,17 @@ export function isVouchersEnabled(tenantSlug?: string | null): boolean {
 }
 
 /**
+ * Resolve se o módulo de Fichas está habilitado pelo slug da rota ativa ou pelo tenant do usuário
+ * (cobre admins/superadmins inspecionando /:slug mesmo quando user.tenantSlug é 'default').
+ */
+export function isVouchersEnabledForContext(
+  routeSlug?: string | null,
+  userTenantSlug?: string | null,
+): boolean {
+  return isVouchersEnabled(routeSlug) || isVouchersEnabled(userTenantSlug);
+}
+
+/**
  * Define o layout minimalista da ficha de consumação de piauai:
  * nome da loja + data/hora em fonte normal, nome do produto em fonte dupla e aviso de perda no rodapé.
  */

@@ -17,6 +17,7 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useEffect, useState } from 'react';
+import { useParams } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
 import { useTenantNavigate } from '@/hooks/use-tenant-navigate';
 import { cn } from '@/lib/utils';
@@ -26,7 +27,7 @@ import {
   getTenantUnitLabel,
   normalizeTenantUnitType,
 } from '@/lib/tenant-unit';
-import { isVouchersEnabled } from '@/lib/voucher-feature';
+import { isVouchersEnabledForContext } from '@/lib/voucher-feature';
 
 import type { AttendantPermissions } from '@/hooks/use-attendant-permissions';
 
@@ -45,7 +46,7 @@ const navItems: NavItem[] = [
   { title: 'Início', path: '', icon: HomeIcon, adminOnly: false },
   { title: 'Mesas', path: '/mesas', icon: Grid3X3, adminOnly: true, permissionKey: 'manage_tables' },
   { title: 'Balcão', path: '/balcao', icon: ShoppingCart, adminOnly: true, permissionKey: 'use_counter' },
-  { title: 'Fichas', path: '/fichas', icon: Ticket, adminOnly: true, permissionKey: 'use_counter', vouchersOnly: true },
+  { title: 'Fichas', path: '/fichas', icon: Ticket, adminOnly: false, vouchersOnly: true },
   { title: 'Pedidos', path: '/pedidos', icon: ClipboardList, adminOnly: true, permissionKey: 'view_orders_history' },
   { title: 'Caixa', path: '/caixa', icon: DollarSign, adminOnly: true, permissionKey: 'view_cash_register' },
   { title: 'Clientes', path: '/clientes', icon: Users, adminOnly: true, permissionKey: 'manage_customers' },
@@ -66,7 +67,8 @@ export function AppSidebar() {
   const [tenantName, setTenantName] = useState<string>('');
   const [tenantUnitType, setTenantUnitType] = useState<TenantUnitType | null>(user?.tenantUnitType ?? null);
 
-  const slug = user?.tenantSlug || '';
+  const { slug: routeSlug } = useParams<{ slug?: string }>();
+  const slug = routeSlug || user?.tenantSlug || '';
   const initials = user?.name ? user.name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2) : '?';
 
   useEffect(() => {
@@ -111,7 +113,7 @@ export function AppSidebar() {
   }, [user?.tenantId]);
 
   const items = navItems.filter(item => {
-    if (item.vouchersOnly && !isVouchersEnabled(slug)) return false;
+    if (item.vouchersOnly && !isVouchersEnabledForContext(routeSlug, user?.tenantSlug)) return false;
     if (isAdmin) return true;
     if (!item.adminOnly) return true;
     if (item.permissionKey) return permissions[item.permissionKey];
