@@ -803,6 +803,9 @@ export interface VoucherReceiptData {
   issuedByName?: string;
   isReprint?: boolean;
   validityText?: string;
+  minimalLayout?: boolean;
+  lossDisclaimer?: string;
+  storeNameOverride?: string;
 }
 
 function buildVoucherReceiptImpl(
@@ -819,10 +822,56 @@ function buildVoucherReceiptImpl(
     normalTextMode(),
   ];
 
-  const hasStoreName = !!(ps.storeName && ps.storeName.trim());
+  const resolvedStoreName = (ps.storeName || voucher.storeNameOverride || '').trim();
+  const hasStoreName = resolvedStoreName.length > 0;
+
+  if (voucher.minimalLayout) {
+    parts.push(CMD_ALIGN_CENTER);
+    if (hasStoreName) {
+      parts.push(CMD_BOLD_ON, center(resolvedStoreName.toUpperCase(), cols), CMD_BOLD_OFF);
+    }
+    const dateLine = fmtDateCompact(voucher.issuedAt);
+    if (dateLine) {
+      parts.push(center(dateLine, cols));
+    }
+    if (voucher.isReprint) {
+      parts.push(CMD_BOLD_ON, center('*** REIMPRESSÃO ***', cols), CMD_BOLD_OFF);
+    }
+    parts.push(
+      CMD_ALIGN_LEFT,
+      lineOf('=', cols),
+      CMD_ALIGN_CENTER,
+      CMD_BOLD_ON,
+      CMD_DOUBLE_ON,
+    );
+    for (const line of wrapReceiptText(voucher.productName.trim().toUpperCase(), doubleCols)) {
+      parts.push(text(line + '\n'));
+    }
+    const disclaimer = (
+      voucher.lossDisclaimer ||
+      'AVISO: A loja não se responsabiliza pela perda ou extravio desta comanda. Sem a apresentação, não será possível retirar ou repor o item.'
+    ).trim();
+    parts.push(
+      CMD_DOUBLE_OFF,
+      CMD_BOLD_OFF,
+      normalTextMode(),
+      CMD_ALIGN_LEFT,
+      lineOf('-', cols),
+      CMD_ALIGN_CENTER,
+    );
+    for (const line of wrapReceiptText(disclaimer, cols)) {
+      parts.push(text(line + '\n'));
+    }
+    parts.push(
+      CMD_ALIGN_LEFT,
+      feedAndCut(Math.max(3, ps.feedLines ?? 4)),
+    );
+    return concat(...parts);
+  }
+
   parts.push(CMD_ALIGN_CENTER);
   if (hasStoreName) {
-    parts.push(CMD_BOLD_ON, center(ps.storeName!.trim().toUpperCase(), cols), CMD_BOLD_OFF);
+    parts.push(CMD_BOLD_ON, center(resolvedStoreName.toUpperCase(), cols), CMD_BOLD_OFF);
   }
   parts.push(
     CMD_BOLD_ON,

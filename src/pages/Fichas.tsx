@@ -198,7 +198,9 @@ export default function Fichas() {
       toast.warning('Fichas geradas localmente; verifique se a tabela consumption_vouchers foi aplicada no banco.');
     }
 
-    const receipts = vouchers.map(v => voucherToReceiptData(v));
+    const receipts = vouchers.map(v =>
+      voucherToReceiptData(v, { tenantSlug: user?.tenantSlug, storeName: user?.tenantName }),
+    );
     try {
       const printRes = await printVouchers(receipts);
       if (printRes?.queued) {
@@ -255,7 +257,9 @@ export default function Fichas() {
     setReprintTarget(null);
 
     try {
-      const receipts = targets.map(v => voucherToReceiptData(v, { isReprint: true }));
+      const receipts = targets.map(v =>
+        voucherToReceiptData(v, { isReprint: true, tenantSlug: user?.tenantSlug, storeName: user?.tenantName }),
+      );
       const res = await printVouchers(receipts);
       if (res?.ok === false && !res?.queued) {
         toast.error(res.reason || 'Não foi possível reimprimir as fichas.');

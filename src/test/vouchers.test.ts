@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isVouchersEnabled } from '@/lib/voucher-feature';
+import {
+  PIAUAI_VOUCHER_LOSS_DISCLAIMER,
+  isVouchersEnabled,
+  usesMinimalPiauaiVoucherLayout,
+} from '@/lib/voucher-feature';
 import {
   expandCartToVouchers,
   sortCategoriesForVouchers,
@@ -11,7 +15,7 @@ import {
   buildVoucherReceipt,
   receiptColumnsForWidth,
 } from '@/lib/escpos';
-import { receiptHtml, receiptPlainText } from '@/lib/receipt-renderer';
+import { receiptHtml, receiptLines, receiptPlainText } from '@/lib/receipt-renderer';
 import type { Product } from '@/types';
 
 function countBytePair(bytes: Uint8Array, b0: number, b1: number): number {
@@ -177,5 +181,55 @@ describe('ESC/POS voucher batch encoding, per-voucher paper cuts & HTML preview'
     );
     const singleHtml = receiptHtml(singleOrderBytes, receiptColumnsForWidth(80));
     expect(singleHtml).not.toContain('receipt-cut-divider');
+  });
+
+  it('uses minimal double-font product layout with store name, datetime, and loss disclaimer for piauai only', () => {
+    expect(usesMinimalPiauaiVoucherLayout('piauai')).toBe(true);
+    expect(usesMinimalPiauaiVoucherLayout('PIAUAI')).toBe(true);
+    expect(usesMinimalPiauaiVoucherLayout('loja-padrao')).toBe(false);
+
+    const beer = makeProduct('p-beer', 'Cerveja Heineken 600ml', 14);
+    const vouchers = expandCartToVouchers({
+      tenantId: 'tenant-piauai',
+      orderId: 'order-min',
+      batchCode: 'MN01',
+      issuedByName: 'Adriano',
+      issuedAt: '2026-12-13T09:14:00Z',
+      items: [{ product: beer, quantity: 2 }],
+    });
+
+    const receiptData = voucherToReceiptData(vouchers[0], {
+      tenantSlug: 'piauai',
+      storeName: 'PiaUai',
+    });
+    expect(receiptData.minimalLayout).toBe(true);
+
+    for (const width of [58, 80]) {
+      const cols = receiptColumnsForWidth(width);
+      const cp850Bytes = buildVoucherReceipt(receiptData, width, { storeName: 'PiaUai' }, 'cp850');
+      expect(countBytePair(cp850Bytes, 0x1d, 0x56)).toBe(1);
+      expect(countBytePair(cp850Bytes, 0x1c, 0x2e)).toBe(1);
+
+      const bytes = buildVoucherReceipt(receiptData, width, { storeName: 'PiaUai' }, 'utf8');
+      expect(countBytePair(bytes, 0x1d, 0x56)).toBe(1);
+
+      const plain = receiptPlainText(bytes, cols);
+      expect(plain).toContain('PIAUAI');
+      expect(plain).toContain('CERVEJA HEINEKEN');
+      expect(plain).toContain('perda');
+      expect(plain).not.toContain('Atendente:');
+      expect(plain).not.toContain('Valor:');
+      expect(plain).not.toContain('Código:');
+
+      const lines = receiptLines(bytes);
+      const productLines = lines.filter(l => l.text.includes('CERVEJA') || l.text.includes('HEINEKEN'));
+      const headerLine = lines.find(l => l.text.includes('PIAUAI'));
+      const footerLine = lines.find(l => l.text.includes('responsabiliza'));
+      expect(productLines.length).toBeGreaterThan(0);
+      expect(productLines.every(l => l.double)).toBe(true);
+      expect(headerLine?.double).toBe(false);
+      expect(footerLine?.double).toBe(false);
+      expect(PIAUAI_VOUCHER_LOSS_DISCLAIMER).toContain('não se responsabiliza');
+    }
   });
 });

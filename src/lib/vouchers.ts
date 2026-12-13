@@ -1,5 +1,6 @@
 import { supabase } from '@/integrations/supabase/client';
 import type { VoucherReceiptData } from '@/lib/escpos';
+import { PIAUAI_VOUCHER_LOSS_DISCLAIMER, usesMinimalPiauaiVoucherLayout } from '@/lib/voucher-feature';
 import type { Product } from '@/types';
 
 export type VoucherStatus = 'emitida' | 'consumida' | 'cancelada';
@@ -98,8 +99,9 @@ export function expandCartToVouchers(params: {
 
 export function voucherToReceiptData(
   voucher: ConsumptionVoucher,
-  opts?: { isReprint?: boolean; validityText?: string },
+  opts?: { isReprint?: boolean; validityText?: string; tenantSlug?: string | null; storeName?: string | null },
 ): VoucherReceiptData {
+  const minimalLayout = usesMinimalPiauaiVoucherLayout(opts?.tenantSlug);
   return {
     code: voucher.code,
     productName: voucher.productName,
@@ -110,6 +112,13 @@ export function voucherToReceiptData(
     issuedByName: voucher.issuedByName || undefined,
     isReprint: Boolean(opts?.isReprint),
     validityText: opts?.validityText || 'Válida na data de emissão',
+    ...(minimalLayout
+      ? {
+          minimalLayout: true,
+          lossDisclaimer: PIAUAI_VOUCHER_LOSS_DISCLAIMER,
+          storeNameOverride: opts?.storeName || 'PiaUai',
+        }
+      : {}),
   };
 }
 

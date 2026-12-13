@@ -15,13 +15,14 @@ import { PixPaymentView } from '@/components/PixPaymentView';
 import {
   CreditCard, QrCode, Wallet, Banknote, Plus, Trash2, Percent, DollarSign,
   Ticket, Star, AlertTriangle, ExternalLink, ChevronDown, ChevronUp, Printer,
-  Info, CheckCircle2, ChevronLeft, ShoppingBag, X, Check, Search, Brush, UserPlus, Menu
+  Info, CheckCircle2, ChevronLeft, ShoppingBag, X, Check, Search, Brush, UserPlus, Menu, Unlock
 } from 'lucide-react';
 import { useTenantNavigate } from '@/hooks/use-tenant-navigate';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useEscapeLayer } from '@/lib/escape-stack';
 import { usePrinter } from '@/hooks/use-printer';
 import { useAuth } from '@/contexts/AuthContext';
+import { useAttendantPermissions } from '@/hooks/use-attendant-permissions';
 import { logAudit } from '@/lib/audit';
 import { MasterPasswordConfirmModal } from '@/components/MasterPasswordConfirmModal';
 import { MASTER_PASSWORD_NOT_CONFIGURED_REASON } from '@/lib/master-password';
@@ -59,12 +60,17 @@ export function CheckoutModal({
   suppressDefaultBillPrint = false,
 }: CheckoutModalProps) {
   const navigate = useTenantNavigate();
-  const { completeSale, customers, setCustomers, coupons, products, isCashRegisterOpen, settings, setOrders, orders: storeOrders } = useStore();
-  const { user } = useAuth();
+  const { completeSale, customers, setCustomers, coupons, products, isCashRegisterOpen, settings, setOrders, orders: storeOrders, fetchAll } = useStore();
+  const { user, isAdmin } = useAuth();
+  const { permissions } = useAttendantPermissions();
   const { printBill } = usePrinter();
 
   const [cashRegisterChecked, setCashRegisterChecked] = useState(false);
   const [localCashOpen, setLocalCashOpen] = useState(false);
+  const [openCashModal, setOpenCashModal] = useState(false);
+  const [openingCashAmount, setOpeningCashAmount] = useState('');
+  const [openingCashLoading, setOpeningCashLoading] = useState(false);
+  const canOpenCashRegister = isAdmin || !!permissions.open_cash_register;
   const [splits, setSplits] = useState<PaymentSplit[]>([]);
   const [pendingRemoveSplitIdx, setPendingRemoveSplitIdx] = useState<number | null>(null);
   const [finalizing, setFinalizing] = useState(false);
@@ -148,6 +154,8 @@ export function CheckoutModal({
       }
     } else {
       setCashRegisterChecked(false);
+      setOpenCashModal(false);
+      setOpeningCashAmount('');
     }
   }, [open]);
 
@@ -213,7 +221,7 @@ export function CheckoutModal({
 
   // Handle global shortcuts for opening sub-modals (A, P, C, B, D, F) when in 'list' mode
   useEffect(() => {
-    if (!open || activeSubModal !== 'list') return;
+    if (!open || activeSubModal !== 'list' || openCashModal) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       // Ignore if typing inside an input or textarea
@@ -230,13 +238,13 @@ export function CheckoutModal({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, activeSubModal, remaining]);
+  }, [open, activeSubModal, remaining, openCashModal]);
 
   const isMobile = useIsMobile();
   // Tela cheia no mobile não é janela padrão: registra a própria camada de ESC.
-  useEscapeLayer(open && !!order && isMobile, onClose);
+  useEscapeLayer(open && !!order && isMobile && !openCashModal, onClose);
   // Sub-telas (forma de pagamento) fecham antes do pagamento.
-  useEscapeLayer(open && !!order && activeSubModal !== 'list', () => setActiveSubModal('list'));
+  useEscapeLayer(open && !!order && activeSubModal !== 'list' && !openCashModal, () => setActiveSubModal('list'));
 
   if (!order) return null;
 
@@ -692,6 +700,122 @@ export function CheckoutModal({
     </Dialog>
   );
 
+  const handleOpenCashRegisterInline = async () => {
+    if (!canOpenCashRegister) {
+      toast.error('Você não tem permissão para abrir o caixa. Solicite a um administrador.');
+      return;
+    }
+    const amount = openingCashAmount.trim() ? parseBRLInput(openingCashAmount) : 0;
+    if (isNaN(amount) || amount < 0) {
+      toast.error('Informe um valor válido para o fundo de troco.');
+      return;
+    }
+    setOpeningCashLoading(true);
+    try {
+      const { data: existing } = await supabase
+        .from('cash_registers')
+        .select('id')
+        .is('closed_at', null)
+        .limit(1);
+      if (existing && existing.length > 0) {
+        setLocalCashOpen(true);
+        setCashRegisterChecked(true);
+        setOpenCashModal(false);
+        setOpeningCashAmount('');
+        void fetchAll();
+        toast.success('O caixa já está aberto! Pode continuar o pagamento.');
+        return;
+      }
+
+      const { data, error } = await supabase
+        .from('cash_registers')
+        .insert({
+          opened_by: user!.id,
+          initial_amount: amount,
+        })
+        .select()
+        .single();
+
+      if (error || !data) {
+        toast.error('Erro ao abrir caixa. Tente novamente.');
+        return;
+      }
+
+      setLocalCashOpen(true);
+      setCashRegisterChecked(true);
+      setOpenCashModal(false);
+      setOpeningCashAmount('');
+      void logAudit({
+        userId: user!.id,
+        userName: user!.name,
+        action: 'open',
+        entityType: 'cash_register',
+        entityId: data.id,
+        details: { fundo_troco: amount, origem: 'checkout_modal' },
+      });
+      void fetchAll();
+      toast.success('Caixa aberto com sucesso! Continue o recebimento do pagamento.');
+    } catch {
+      toast.error('Não foi possível abrir o caixa. Verifique a conexão.');
+    } finally {
+      setOpeningCashLoading(false);
+    }
+  };
+
+  const openCashRegisterDialog = (
+    <Dialog open={openCashModal} onOpenChange={setOpenCashModal}>
+      <DialogContent className="bg-card text-card-foreground border-border max-w-sm p-4 font-sans z-[110]">
+        <DialogHeader>
+          <DialogTitle className="text-sm font-bold flex items-center gap-2">
+            <Unlock className="h-4 w-4 text-primary" />
+            Abrir Caixa
+          </DialogTitle>
+        </DialogHeader>
+        <div className="space-y-3 py-1 text-xs">
+          <p className="text-muted-foreground">
+            Informe o fundo de troco inicial. O recebimento deste pedido continuará exatamente de onde parou.
+          </p>
+          {!canOpenCashRegister ? (
+            <Alert variant="destructive">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertDescription className="text-xs">
+                Você não possui permissão para abrir o caixa. Solicite a um administrador.
+              </AlertDescription>
+            </Alert>
+          ) : (
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold">Fundo de troco (R$)</Label>
+              <CurrencyInput
+                value={openingCashAmount}
+                onValueChange={setOpeningCashAmount}
+                className="bg-background border-input text-foreground h-9"
+              />
+            </div>
+          )}
+          <div className="flex gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="flex-1 h-9 text-xs"
+              disabled={openingCashLoading}
+              onClick={() => setOpenCashModal(false)}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              className="flex-1 h-9 text-xs font-bold"
+              disabled={!canOpenCashRegister || openingCashLoading}
+              onClick={handleOpenCashRegisterInline}
+            >
+              {openingCashLoading ? 'Abrindo...' : 'Abrir Caixa e Continuar'}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+
   if (!open || !order) return null;
 
   if (isMobile) {
@@ -707,6 +831,24 @@ export function CheckoutModal({
 
         {/* Content Container */}
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
+          {!effectiveCashOpen && (
+            <Alert variant="destructive">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertDescription className="text-xs font-medium flex items-center justify-between gap-2">
+                <span>Caixa fechado. Abra o caixa para finalizar esta venda.</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 text-xs border-destructive/50 text-destructive hover:bg-destructive/10 shrink-0"
+                  onClick={() => setOpenCashModal(true)}
+                >
+                  <Unlock className="h-3 w-3 mr-1" />
+                  Abrir Caixa
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
           {activeSubModal === 'fiado' ? (
             renderFiadoView()
           ) : activeSubModal === 'pix' ? (
@@ -885,6 +1027,7 @@ export function CheckoutModal({
         </div>
         {newCustomerDialog}
         {removeSplitConfirmDialog}
+        {openCashRegisterDialog}
       </div>
     );
   }
@@ -928,12 +1071,13 @@ export function CheckoutModal({
               <AlertDescription className="text-xs font-medium flex items-center justify-between gap-2">
                 <span>O caixa não está aberto. Abra o caixa antes de finalizar uma venda.</span>
                 <Button
+                  type="button"
                   variant="outline"
                   size="sm"
                   className="h-7 text-xs border-destructive/50 text-destructive hover:bg-destructive/10"
-                  onClick={() => { onClose(); navigate('/caixa'); }}
+                  onClick={() => setOpenCashModal(true)}
                 >
-                  <ExternalLink className="h-3 w-3 mr-1" />
+                  <Unlock className="h-3 w-3 mr-1" />
                   Abrir Caixa
                 </Button>
               </AlertDescription>
@@ -1463,6 +1607,7 @@ export function CheckoutModal({
 
       {newCustomerDialog}
       {removeSplitConfirmDialog}
+      {openCashRegisterDialog}
     </Dialog>
   );
 }
