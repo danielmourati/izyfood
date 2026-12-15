@@ -31,16 +31,48 @@ export function isPizzaOrCalzoneCategory(category?: ProductCategory | null): boo
   return isPizzaOrCalzoneName(category.name);
 }
 
+/**
+ * Returns true when a pizza size represents size "P" (e.g., id 'P', 'P (4 Fatias)', 'Pequena (P)').
+ */
+export function isPizzaSizeP(size?: { id?: string | null; name?: string | null } | null): boolean {
+  if (!size) return false;
+  const id = String(size.id || '').trim().toUpperCase();
+  if (id === 'P') return true;
+  const name = String(size.name || '').trim().toUpperCase();
+  return /^P(\s|\(|$)/.test(name) || /\(P\)/.test(name);
+}
+
+/**
+ * Resolves the effective maximum flavors allowed for a size, applying tenant-specific overrides
+ * (for tenant 'pizzaria-oasis', size P accepts at least 2 flavors).
+ */
+export function resolveEffectivePizzaSizeMaxFlavors(
+  size: { id?: string | null; name?: string | null; maxFlavors?: number | null },
+  tenantSlug?: string | null,
+): number {
+  const base = Math.max(1, Math.min(4, Number(size?.maxFlavors) || 1));
+  if ((tenantSlug || '').trim().toLowerCase() === 'pizzaria-oasis' && isPizzaSizeP(size)) {
+    return Math.max(2, base);
+  }
+  return base;
+}
+
 /** Returns the default size templates for a category based on its name or stored config. */
-export function getCategoryPizzaSizes(category?: ProductCategory | null): CategoryPizzaSize[] {
-  if (category?.pizzaSizes && category.pizzaSizes.length > 0) {
-    return category.pizzaSizes;
-  }
-  const norm = (category?.name || '').toLowerCase();
-  if (norm.includes('calzone')) {
-    return DEFAULT_CALZONE_SIZES;
-  }
-  return DEFAULT_PIZZA_SIZES;
+export function getCategoryPizzaSizes(category?: ProductCategory | null, tenantSlug?: string | null): CategoryPizzaSize[] {
+  const rawSizes = (() => {
+    if (category?.pizzaSizes && category.pizzaSizes.length > 0) {
+      return category.pizzaSizes;
+    }
+    const norm = (category?.name || '').toLowerCase();
+    if (norm.includes('calzone')) {
+      return DEFAULT_CALZONE_SIZES;
+    }
+    return DEFAULT_PIZZA_SIZES;
+  })();
+  return rawSizes.map(s => ({
+    ...s,
+    maxFlavors: resolveEffectivePizzaSizeMaxFlavors(s, tenantSlug),
+  }));
 }
 
 /**
@@ -52,8 +84,9 @@ export function buildProductPizzaSizesForForm(
   existingSizes?: PizzaSizeConfig[],
   fallbackPrice = 0,
   fallbackMaxFlavors?: number | null,
+  tenantSlug?: string | null,
 ): PizzaSizeConfig[] {
-  const catSizes = getCategoryPizzaSizes(category);
+  const catSizes = getCategoryPizzaSizes(category, tenantSlug);
   const existingMap = new Map<string, PizzaSizeConfig>();
   for (const s of existingSizes || []) {
     existingMap.set(s.id.toUpperCase(), s);
@@ -65,17 +98,25 @@ export function buildProductPizzaSizesForForm(
       return {
         id: cs.id,
         name: cs.name,
-        maxFlavors: Math.max(1, Math.min(4, Number(found.maxFlavors) || cs.maxFlavors)),
+        maxFlavors: resolveEffectivePizzaSizeMaxFlavors(
+          { id: cs.id, name: cs.name, maxFlavors: Number(found.maxFlavors) || cs.maxFlavors },
+          tenantSlug,
+        ),
         price: Number(found.price) >= 0 ? Number(found.price) : fallbackPrice,
         active: found.active !== false,
       };
     }
+    const baseMax =
+      fallbackMaxFlavors != null && fallbackMaxFlavors >= 1
+        ? Math.min(4, fallbackMaxFlavors)
+        : cs.maxFlavors;
     return {
       id: cs.id,
       name: cs.name,
-      maxFlavors: fallbackMaxFlavors != null && fallbackMaxFlavors >= 1
-        ? Math.min(4, fallbackMaxFlavors)
-        : cs.maxFlavors,
+      maxFlavors: resolveEffectivePizzaSizeMaxFlavors(
+        { id: cs.id, name: cs.name, maxFlavors: baseMax },
+        tenantSlug,
+      ),
       price: fallbackPrice > 0 ? fallbackPrice : 0,
       active: existingSizes && existingSizes.length > 0 ? false : idx === 0 || fallbackPrice > 0,
     };
@@ -87,7 +128,7 @@ export function buildProductPizzaSizesForForm(
       merged.push({
         id: s.id,
         name: s.name,
-        maxFlavors: Math.max(1, Math.min(4, Number(s.maxFlavors) || 1)),
+        maxFlavors: resolveEffectivePizzaSizeMaxFlavors(s, tenantSlug),
         price: Number(s.price) || 0,
         active: s.active !== false,
       });
@@ -104,17 +145,26 @@ export function buildProductPizzaSizesForForm(
 export function getActiveProductPizzaSizes(
   product: Product,
   category?: ProductCategory | null,
+  tenantSlug?: string | null,
 ): PizzaSizeConfig[] {
   if (Array.isArray(product.pizzaSizes) && product.pizzaSizes.length > 0) {
     const active = product.pizzaSizes.filter(s => s.active !== false);
-    if (active.length > 0) return active;
+    if (active.length > 0) {
+      return active.map(s => ({
+        ...s,
+        maxFlavors: resolveEffectivePizzaSizeMaxFlavors(s, tenantSlug),
+      }));
+    }
   }
-  const catSizes = getCategoryPizzaSizes(category);
+  const catSizes = getCategoryPizzaSizes(category, tenantSlug);
   const explicitMax = product.flavorMax != null && product.flavorMax >= 1 ? Math.min(4, product.flavorMax) : null;
   return catSizes.map(cs => ({
     id: cs.id,
     name: cs.name,
-    maxFlavors: explicitMax ?? cs.maxFlavors,
+    maxFlavors: resolveEffectivePizzaSizeMaxFlavors(
+      { id: cs.id, name: cs.name, maxFlavors: explicitMax ?? cs.maxFlavors },
+      tenantSlug,
+    ),
     price: product.price || 0,
     active: true,
   }));

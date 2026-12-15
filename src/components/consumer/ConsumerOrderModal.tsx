@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useParams } from 'react-router-dom';
 import { useEscapeLayer } from '@/lib/escape-stack';
 import { computeServiceFee } from '@/lib/utils';
 import { usesDurableOrderOutbox } from '@/lib/offline-feature';
@@ -72,6 +73,8 @@ export function ConsumerOrderModal({
 }: ConsumerOrderModalProps) {
   const { products, categories, customers, tables, setTables, occupyTable, freeTable, moveOrderTable, confirmOrderSaved, orders: storeOrders, lastSyncError, settings: storeSettings, noteOptions: storeNoteOptions, offlineFirstEnabled, isOnline, pendingPrintItemIds, enqueueOfflinePrintOrder, markPrintItemsDispatched } = useStore();
   const { user, isAdmin } = useAuth();
+  const { slug: routeSlug } = useParams<{ slug?: string }>();
+  const effectiveTenantSlug = routeSlug || user?.tenantSlug;
   const { permissions } = useAttendantPermissions();
   const hasAllPermissions = PERMISSION_KEYS.every(k => permissions[k]);
   const effectiveAdmin = isAdmin || hasAllPermissions;
@@ -1325,6 +1328,7 @@ export function ConsumerOrderModal({
                     category={pizzaModalCategory}
                     products={activeProducts}
                     initialProduct={pizzaInitialProduct}
+                    tenantSlug={effectiveTenantSlug}
                     onBack={() => {
                       setPizzaModalCategory(null);
                       setPizzaInitialProduct(null);
@@ -2316,6 +2320,7 @@ export function ConsumerOrderModal({
                 category={pizzaModalCategory}
                 products={activeProducts}
                 initialProduct={pizzaInitialProduct}
+                tenantSlug={effectiveTenantSlug}
                 onBack={() => {
                   setPizzaModalCategory(null);
                   setPizzaInitialProduct(null);

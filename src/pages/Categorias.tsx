@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/contexts/StoreContext';
 import { usePrinter } from '@/hooks/use-printer';
 import { useTenantNavigate } from '@/hooks/use-tenant-navigate';
@@ -28,6 +30,9 @@ const emptyCategoryForm = {
 const toLimit = (v: string) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; };
 
 const Categorias = () => {
+  const { user } = useAuth();
+  const { slug: routeSlug } = useParams<{ slug?: string }>();
+  const effectiveTenantSlug = routeSlug || user?.tenantSlug;
   const { categories, setCategories, products } = useStore();
   const { printers } = usePrinter();
   const navigate = useTenantNavigate();
@@ -81,7 +86,10 @@ const Categorias = () => {
   // Criação e Edição
   const openCreate = () => {
     setEditingId(null);
-    setForm(emptyCategoryForm);
+    setForm({
+      ...emptyCategoryForm,
+      pizzaSizes: getCategoryPizzaSizes({ id: '', name: 'Pizzas', isPizzaCategory: true }, effectiveTenantSlug),
+    });
     setDialogOpen(true);
   };
 
@@ -94,7 +102,7 @@ const Categorias = () => {
       flavorMin: cat.flavorMin != null ? String(cat.flavorMin) : '',
       flavorMax: cat.flavorMax != null ? String(cat.flavorMax) : '',
       isPizzaCategory: isPizzaOrCalzoneCategory(cat),
-      pizzaSizes: [...getCategoryPizzaSizes(cat)],
+      pizzaSizes: [...getCategoryPizzaSizes(cat, effectiveTenantSlug)],
     });
     setLimitError('');
     setDialogOpen(true);
@@ -492,7 +500,13 @@ const Categorias = () => {
                     setForm(f => ({
                       ...f,
                       isPizzaCategory: v,
-                      pizzaSizes: f.pizzaSizes.length > 0 ? f.pizzaSizes : [...DEFAULT_PIZZA_SIZES],
+                      pizzaSizes:
+                        f.pizzaSizes.length > 0
+                          ? f.pizzaSizes
+                          : getCategoryPizzaSizes(
+                              { id: '', name: f.name || 'Pizzas', isPizzaCategory: true },
+                              effectiveTenantSlug,
+                            ),
                     }))
                   }
                 />

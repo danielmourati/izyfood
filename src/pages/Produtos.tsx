@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
+import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/contexts/StoreContext';
 import { usePrinter } from '@/hooks/use-printer';
 import { useTenantNavigate } from '@/hooks/use-tenant-navigate';
@@ -96,6 +97,9 @@ const CheckOption = ({ checked, onChange, title, hint }: { checked: boolean; onC
 );
 
 const Produtos = () => {
+  const { user } = useAuth();
+  const { slug: routeSlug } = useParams<{ slug?: string }>();
+  const effectiveTenantSlug = routeSlug || user?.tenantSlug;
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useTenantNavigate();
   const { products, setProducts, categories, noteOptions, setNoteOptions, suppliers, setSuppliers } = useStore();
@@ -228,7 +232,7 @@ const Produtos = () => {
   const toPizzaFormRows = (catId: string, existing?: PizzaSizeConfig[], fallbackPrice = 0, fallbackMax?: number | null): ProductPizzaSizeFormRow[] => {
     const cat = getCat(catId);
     if (!isPizzaOrCalzoneCategory(cat) && (!existing || existing.length === 0)) return [];
-    return buildProductPizzaSizesForForm(cat, existing, fallbackPrice, fallbackMax).map(s => ({
+    return buildProductPizzaSizesForForm(cat, existing, fallbackPrice, fallbackMax, effectiveTenantSlug).map(s => ({
       id: s.id,
       name: s.name,
       maxFlavors: s.maxFlavors,

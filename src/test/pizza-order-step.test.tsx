@@ -13,15 +13,17 @@ function open() {
  return { ...view, onComplete, onBack };
 }
 describe('pizza stages', () => {
- it('advances to the one-flavor list without completing an item', () => {
+ it('disables PRÓXIMO: SABORES when 1 sabor is selected and allows continuing directly', () => {
   const { onComplete } = open();
   expect(screen.queryByRole('region', { name: 'Lista de sabores' })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'PRÓXIMO: SABORES' }));
-  expect(screen.getByRole('region', { name: 'Lista de sabores' })).toBeInTheDocument();
-  expect(screen.queryByText('quantos sabores?')).not.toBeInTheDocument();
-  expect(onComplete).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: /Calabresa/ }));
-  expect(onComplete.mock.calls[0][0].basePrice).toBe(60);
+  expect(screen.getByRole('button', { name: 'PRÓXIMO: SABORES' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: '2 sabores' }));
+  expect(screen.getByRole('button', { name: 'PRÓXIMO: SABORES' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: '1 sabor' }));
+  expect(screen.getByRole('button', { name: 'PRÓXIMO: SABORES' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'CONTINUAR · R$ 50,00' }));
+  expect(onComplete.mock.calls[0][0].basePrice).toBe(50);
+  expect(onComplete.mock.calls[0][0].mode).toBe('customize');
  });
  it('preserves size, count and flavors on return and keeps highest-price completion', () => {
   const { onComplete, onBack } = open();
@@ -42,6 +44,7 @@ describe('pizza stages', () => {
   const { onComplete, onBack, rerender } = open();
   fireEvent.click(screen.getByRole('button', { name: 'VOLTAR' }));
   expect(onBack).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: '2 sabores' }));
   fireEvent.click(screen.getByRole('button', { name: 'PRÓXIMO: SABORES' }));
   rerender(<PizzaOrderStep category={category} products={products} initialProduct={products[1]} onComplete={onComplete} onBack={onBack} />);
   expect(screen.getByRole('button', { name: 'PRÓXIMO: SABORES' })).toBeInTheDocument();

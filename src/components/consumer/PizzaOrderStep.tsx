@@ -21,12 +21,14 @@ import {
   getAllowedFlavorCountsForItem,
   getCategoryPizzaSizes,
   isProductPizzaFlavor,
+  resolveEffectivePizzaSizeMaxFlavors,
 } from '@/lib/pizza';
 
 interface PizzaOrderStepProps {
   category: ProductCategory;
   products: Product[];
   initialProduct?: Product | null;
+  tenantSlug?: string | null;
   searchQuery?: string;
   onBack: () => void;
   onReview?: () => void;
@@ -89,6 +91,7 @@ export function PizzaOrderStep({
   category,
   products,
   initialProduct,
+  tenantSlug,
   searchQuery = '',
   onBack,
   onReview,
@@ -111,16 +114,16 @@ export function PizzaOrderStep({
   // When an initialProduct is selected, scope sizes to that product's active sizes
   const availableSizes = useMemo(() => {
     if (initialProduct) {
-      const prodSizes = getActiveProductPizzaSizes(initialProduct, category);
+      const prodSizes = getActiveProductPizzaSizes(initialProduct, category, tenantSlug);
       return prodSizes.map(ps => ({
         id: ps.id,
         name: ps.name,
-        maxFlavors: Math.max(1, Math.min(4, ps.maxFlavors || 1)),
+        maxFlavors: resolveEffectivePizzaSizeMaxFlavors(ps, tenantSlug),
         minPrice: ps.price > 0 ? ps.price : initialProduct.price || 0,
       }));
     }
 
-    const baseSizes = getCategoryPizzaSizes(category);
+    const baseSizes = getCategoryPizzaSizes(category, tenantSlug);
     const sizeMap = new Map<string, { size: CategoryPizzaSize; minPrice: number; maxFlavors: number }>();
 
     for (const s of baseSizes) {
@@ -132,18 +135,19 @@ export function PizzaOrderStep({
     }
 
     for (const prod of categoryProducts) {
-      const prodSizes = getActiveProductPizzaSizes(prod, category);
+      const prodSizes = getActiveProductPizzaSizes(prod, category, tenantSlug);
       for (const ps of prodSizes) {
         const key = ps.id.toUpperCase();
+        const resolvedMax = resolveEffectivePizzaSizeMaxFlavors(ps, tenantSlug);
         const existing = sizeMap.get(key);
         if (existing) {
           if (ps.price > 0 && ps.price < existing.minPrice) existing.minPrice = ps.price;
-          if (ps.maxFlavors > existing.maxFlavors) existing.maxFlavors = ps.maxFlavors;
+          if (resolvedMax > existing.maxFlavors) existing.maxFlavors = resolvedMax;
         } else {
           sizeMap.set(key, {
-            size: { id: ps.id, name: ps.name, maxFlavors: ps.maxFlavors },
+            size: { id: ps.id, name: ps.name, maxFlavors: resolvedMax },
             minPrice: ps.price > 0 ? ps.price : Infinity,
-            maxFlavors: ps.maxFlavors,
+            maxFlavors: resolvedMax,
           });
         }
       }
@@ -151,10 +155,10 @@ export function PizzaOrderStep({
 
     return Array.from(sizeMap.values()).map(entry => ({
       ...entry.size,
-      maxFlavors: Math.max(1, Math.min(4, entry.maxFlavors || 1)),
+      maxFlavors: resolveEffectivePizzaSizeMaxFlavors(entry.size, tenantSlug),
       minPrice: Number.isFinite(entry.minPrice) ? entry.minPrice : 0,
     }));
-  }, [initialProduct, category, categoryProducts]);
+  }, [initialProduct, category, categoryProducts, tenantSlug]);
 
   const [selectedSizeId, setSelectedSizeId] = useState<string>(() => availableSizes[0]?.id || 'G');
   const selectedSize = useMemo(
@@ -225,7 +229,7 @@ export function PizzaOrderStep({
     if (!selectedSize) return [];
     return flavorPoolProducts
       .map(prod => {
-        const activeSizes = getActiveProductPizzaSizes(prod, category);
+        const activeSizes = getActiveProductPizzaSizes(prod, category, tenantSlug);
         const match =
           activeSizes.find(s => s.id.toUpperCase() === selectedSize.id.toUpperCase()) ||
           activeSizes[0];
@@ -244,7 +248,7 @@ export function PizzaOrderStep({
           normalize(item.product.description).includes(q) ||
           normalize(item.product.searchCode).includes(q),
       );
-  }, [flavorPoolProducts, category, selectedSize, q]);
+  }, [flavorPoolProducts, category, selectedSize, q, tenantSlug]);
 
   const selectedFlavorEntries = useMemo(
     () =>
@@ -433,6 +437,11 @@ export function PizzaOrderStep({
   };
 
   const canConfirmMulti = flavorCount >= 2 && selectedFlavorEntries.length === flavorCount;
+  const isSingleFlavorSelection =
+    !isSingleFlavorOnly &&
+    step === 'configure' &&
+    Boolean(initialProduct && !initialProduct.isCombo) &&
+    flavorCount <= 1;
   const showFlavorCountSelector = !isSingleFlavorOnly && flavorCountOptions.length > 0 && !(flavorCountOptions.length === 1 && flavorCountOptions[0] === 1);
 
   return (
@@ -884,25 +893,41 @@ export function PizzaOrderStep({
       ) : null}
 
       {/* Footer action bar */}
-      <div className="p-3 bg-card border-t border-border flex items-center justify-between gap-2 shrink-0">
+      <div className="p-3 bg-card border-t border-border flex flex-wrap items-center justify-between gap-2 shrink-0">
         <Button
           type="button"
           variant="outline"
           onClick={() => !isSingleFlavorOnly && step === 'flavors' ? setStep('configure') : onBack()}
-          className="h-11 px-4 text-xs font-bold flex items-center gap-1.5"
+          className="h-11 px-3 sm:px-4 text-xs font-bold flex items-center gap-1.5"
         >
           <ChevronLeft className="h-4 w-4" /> VOLTAR
         </Button>
 
         {!isSingleFlavorOnly && step === 'configure' ? (
-          <Button
-            type="button"
-            disabled={!selectedSize}
-            onClick={() => setStep('flavors')}
-            className="flex-1 sm:flex-initial h-11 px-5 text-xs sm:text-sm font-extrabold"
-          >
-            PRÓXIMO: SABORES
-          </Button>
+          <div className="flex items-center gap-2 flex-1 justify-end flex-wrap">
+            <Button
+              type="button"
+              disabled={!selectedSize || isSingleFlavorSelection}
+              onClick={() => setStep('flavors')}
+              className="flex-1 sm:flex-initial h-11 px-3 sm:px-5 text-xs sm:text-sm font-extrabold"
+            >
+              PRÓXIMO: SABORES
+            </Button>
+            {isSingleFlavorSelection && initialProduct && (
+              <Button
+                type="button"
+                onClick={() =>
+                  handleSelectSingleFlavorFromList({
+                    product: initialProduct,
+                    sizePrice: selectedSizePrice,
+                  })
+                }
+                className="flex-1 sm:flex-initial h-11 px-3 sm:px-5 text-xs sm:text-sm font-extrabold bg-success hover:bg-success/90 text-success-foreground flex items-center justify-center gap-1.5 shadow-md"
+              >
+                <Check className="h-4 w-4 stroke-[3]" /> CONTINUAR · R$ {fmt(selectedSizePrice)}
+              </Button>
+            )}
+          </div>
         ) : isSingleFlavorOnly ? (
           <Button
             type="button"
