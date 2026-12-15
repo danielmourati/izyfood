@@ -10,6 +10,7 @@ import { TenantUnitBadge } from '@/components/TenantUnitBadge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useAuth } from '@/contexts/AuthContext';
 import PrintHostRunner from '@/components/PrintHostRunner';
+import { CashRegisterOverdueModal } from '@/components/CashRegisterOverdueModal';
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
@@ -24,6 +25,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     <SidebarProvider defaultOpen={true}>
       <div className="h-[100dvh] flex w-full overflow-hidden">
         <PrintHostRunner />
+        <CashRegisterOverdueModal />
         <AppSidebar />
         <div className="flex-1 flex flex-col h-full overflow-hidden">
           <TrialBanner />

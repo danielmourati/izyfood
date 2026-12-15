@@ -73,6 +73,7 @@ interface StoreContextType {
   getCategoryById: (id: string) => ProductCategory | undefined;
   updateTableCount: (count: number) => void;
   isCashRegisterOpen: boolean;
+  openCashRegisterOpenedAt: string | null;
   loading: boolean;
   realtimeStatus: RealtimeStatus;
   lastRealtimeEventTime: number | null;
@@ -278,6 +279,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<StoreSettings>({ tableCount: 20 });
   const [printSettings, setPrintSettings] = useState<PrintSettings>({ ...EMPTY_PRINT_SETTINGS });
   const [isCashRegisterOpen, setIsCashRegisterOpen] = useState(false);
+  const [openCashRegisterOpenedAt, setOpenCashRegisterOpenedAt] = useState<string | null>(null);
 
   // Realtime diagnostics state
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('CONNECTING');
@@ -894,7 +896,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       tenantId
         ? supabase.from('store_settings').select('*').eq('tenant_id', tenantId).limit(1)
         : supabase.from('store_settings').select('*').limit(1),
-      supabase.from('cash_registers').select('id').is('closed_at', null).limit(1),
+      supabase
+        .from('cash_registers')
+        .select('id, opened_at')
+        .is('closed_at', null)
+        .order('opened_at', { ascending: false })
+        .limit(1),
       tenantId
         ? supabase.from('tenants').select('name').eq('id', tenantId).limit(1).maybeSingle()
         : Promise.resolve({ data: null, error: null }),
@@ -993,9 +1000,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!cashErr && cashRegs) {
       serverLoadedRef.current.cashRegister = true;
       const openFlag = cashRegs.length > 0;
+      const openedAt = openFlag ? ((cashRegs[0] as any)?.opened_at ?? null) : null;
       setIsCashRegisterOpen(openFlag);
+      setOpenCashRegisterOpenedAt(openedAt);
       if (offlineFirstEnabled && tenantId) {
         void saveSnapshot('operational_snapshots', tenantId, 'cash_register_open', openFlag);
+        void saveSnapshot('operational_snapshots', tenantId, 'cash_register_opened_at', openedAt);
       }
     }
   }, [sharedRefresh, user?.tenantId, offlineFirstEnabled, persistSnapshot]);
@@ -1084,6 +1094,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const userId = user?.id;
   useEffect(() => {
     serverLoadedRef.current = {};
+    setIsCashRegisterOpen(false);
+    setOpenCashRegisterOpenedAt(null);
   }, [user?.tenantId]);
 
   useEffect(() => {
@@ -1096,7 +1108,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const [
           snapCats, snapProds, snapCusts, snapSupps,
           snapOrders, snapTables, snapSales, snapStock,
-          snapCoupons, snapNotes, snapSettings, snapPrintSettings, snapCashOpen,
+          snapCoupons, snapNotes, snapSettings, snapPrintSettings, snapCashOpen, snapCashOpenedAt,
         ] = await Promise.all([
           loadSnapshot<ProductCategory[]>('catalog_snapshots', tenantId, 'categories'),
           loadSnapshot<Product[]>('catalog_snapshots', tenantId, 'products'),
@@ -1111,6 +1123,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           loadSnapshot<StoreSettings>('catalog_snapshots', tenantId, 'settings'),
           loadSnapshot<PrintSettings>('catalog_snapshots', tenantId, 'print_settings'),
           loadSnapshot<boolean>('operational_snapshots', tenantId, 'cash_register_open'),
+          loadSnapshot<string | null>('operational_snapshots', tenantId, 'cash_register_opened_at'),
         ]);
         if (cancelled) return;
         const loadedAny = Boolean(snapCats || snapProds || snapTables || snapOrders);
@@ -1124,6 +1137,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (snapSettings && !serverLoadedRef.current.settings) setSettings(snapSettings);
         if (snapPrintSettings && !serverLoadedRef.current.settings) setPrintSettings(snapPrintSettings);
         if (snapCashOpen !== null && !serverLoadedRef.current.cashRegister) setIsCashRegisterOpen(snapCashOpen);
+        if (snapCashOpenedAt !== undefined && !serverLoadedRef.current.cashRegister) setOpenCashRegisterOpenedAt(snapCashOpenedAt);
 
         const pendingSales = syncOutbox ? syncOutbox.list().filter((e): e is Extract<typeof e, { entity: 'sale' }> => e.entity === 'sale') : [];
         if (snapSales && !serverLoadedRef.current.sales) {
@@ -2297,7 +2311,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       settings, setSettings,
       printSettings, setPrintSettings,
       occupyTable, freeTable, moveOrderTable, transferOrderItems,
-      completeSale, deductStock, getCategoryById, updateTableCount, isCashRegisterOpen, loading,
+      completeSale, deductStock, getCategoryById, updateTableCount, isCashRegisterOpen, openCashRegisterOpenedAt, loading,
       realtimeStatus, lastRealtimeEventTime, realtimeEventCounts, lastSyncError, fetchAll,
       offlineFirstEnabled, isOnline, pendingSyncCount, deadLetterCount, isSyncingOutbox, pendingOrderIds, pendingPrintItemIds, enqueueOfflinePrintOrder, markPrintItemsDispatched, syncNow,
     }}>

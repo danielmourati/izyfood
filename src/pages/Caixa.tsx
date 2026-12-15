@@ -26,6 +26,10 @@ import { toast } from 'sonner';
 import { Skeleton } from '@/components/ui/skeleton';
 import { parseBRLInput } from '@/lib/utils';
 import { canCloseCashRegister } from '@/lib/sync-outbox';
+import {
+  formatCashRegisterOpenDuration,
+  isCashRegisterOpenOver24Hours,
+} from '@/lib/cash-register-alert';
 
 interface CashMovement {
   id: string;
@@ -540,6 +544,14 @@ export default function Caixa() {
             </p>
           </CardHeader>
           <CardContent className="space-y-4">
+            {isCashRegisterOpenOver24Hours(currentRegister.openedAt) && (
+              <Alert variant="destructive">
+                <AlertTriangle className="h-4 w-4" />
+                <AlertDescription>
+                  Este caixa está aberto há mais de 24 horas ({formatCashRegisterOpenDuration(currentRegister.openedAt)}). Recomenda-se realizar o fechamento abaixo.
+                </AlertDescription>
+              </Alert>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-lg bg-muted p-3">
                 <p className="text-xs text-muted-foreground">Fundo de Troco</p>

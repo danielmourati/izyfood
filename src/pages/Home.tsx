@@ -200,7 +200,7 @@ const Home: React.FC = () => {
       {/* Status do Caixa */}
       <div
         className={cn(
-          'mb-6 rounded-xl border p-3 sm:p-4 flex items-center gap-3',
+          'mb-6 rounded-xl border p-3 sm:p-4 hidden md:flex items-center gap-3',
           cashStatus.loading
             ? 'bg-muted/40 border-border'
             : cashStatus.open
