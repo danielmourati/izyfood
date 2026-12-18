@@ -18,8 +18,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 
 import { fmt, formatBRLInput, parseBRLInput } from '@/lib/utils';
 import { formatAuthError } from '@/lib/auth-errors';
+import { getLinkedPartnerSlug, getLinkedStoreInfo } from '@/lib/linked-stores';
 import {
-  Settings, Users, Grid3X3, Printer, Plus, Trash2, Edit2, Check, X, KeyRound, User, Loader2, FileText, CreditCard
+  Settings, Users, Grid3X3, Printer, Plus, Trash2, Edit2, Check, X, KeyRound, User, Loader2, FileText, CreditCard, RefreshCw
 } from 'lucide-react';
 import {
   Select,
@@ -747,6 +748,9 @@ function UsuariosTab() {
   const [resetModal, setResetModal] = useState<UserRow | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [resetting, setResetting] = useState(false);
+  const [mirrorToPartner, setMirrorToPartner] = useState(true);
+  const [syncingPartner, setSyncingPartner] = useState(false);
+  const partnerInfo = getLinkedStoreInfo(getLinkedPartnerSlug(user?.tenantSlug));
 
   const fetchUsers = useCallback(async () => {
     // tenant_members is already filtered by RLS to current tenant
@@ -772,8 +776,36 @@ function UsuariosTab() {
 
   const resetForm = () => {
     setForm({ name: '', email: '', role: 'atendente', password: '', commission: '' });
+    setMirrorToPartner(true);
     setShowForm(false);
     setEditingId(null);
+  };
+
+  const handleSyncLinkedStore = async () => {
+    if (!partnerInfo || !user?.tenantId) return;
+    setSyncingPartner(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('manage-users', {
+        body: { action: 'sync_linked_store_users', tenant_id: user.tenantId },
+      });
+      let msg: string | null = (data as any)?.error || null;
+      if (error) {
+        try { const body = await (error as any).context?.json?.(); msg = body?.error || error.message; } catch { msg = error.message; }
+      }
+      if (msg) throw new Error(msg);
+      const created = Number((data as any)?.createdCount || 0);
+      const skipped = Number((data as any)?.skippedCount || 0);
+      if (created > 0) {
+        toast.success(`Equipe sincronizada com ${partnerInfo.label}: ${created} usuário(s) duplicado(s), ${skipped} já existente(s).`);
+      } else {
+        toast.info(`Equipes já estão sincronizadas com ${partnerInfo.label} (${skipped} verificado(s)).`);
+      }
+      fetchUsers();
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao sincronizar equipe com a loja parceira.');
+    } finally {
+      setSyncingPartner(false);
+    }
   };
 
   const handleSave = async () => {
@@ -796,14 +828,27 @@ function UsuariosTab() {
       } else {
         if (!form.password || form.password.length < 6) { setUserFormError('A senha deve ter no mínimo 6 caracteres.'); return; }
         const { data, error } = await supabase.functions.invoke('manage-users', {
-          body: { action: 'create', email, password: form.password, name, role: form.role, tenant_id: user?.tenantId, commission: commissionVal },
+          body: {
+            action: 'create',
+            email,
+            password: form.password,
+            name,
+            role: form.role,
+            tenant_id: user?.tenantId,
+            commission: commissionVal,
+            ...(partnerInfo ? { mirror_to_linked_store: mirrorToPartner } : {}),
+          },
         });
         let msg: string | null = (data as any)?.error || null;
         if (error) {
           try { const body = await (error as any).context?.json?.(); msg = body?.error || error.message; } catch { msg = error.message; }
         }
         if (msg) { setUserFormError(formatAuthError(msg)); return; }
-        setUserFormSuccess(`Usuário ${name} criado!`);
+        setUserFormSuccess(
+          (data as any)?.mirroredToPartner && partnerInfo
+            ? `Usuário ${name} criado nas duas lojas (${partnerInfo.label})!`
+            : `Usuário ${name} criado!`,
+        );
       }
       resetForm();
       setTimeout(fetchUsers, 300);
@@ -837,11 +882,19 @@ function UsuariosTab() {
   return (
     <>
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle className="flex items-center gap-2"><Users className="h-5 w-5" /> Usuários</CardTitle>
           {userFormSuccess && !showForm && <p className="text-sm text-primary font-medium">{userFormSuccess}</p>}
           {!showForm && (
-            <Button size="sm" onClick={() => setShowForm(true)}><Plus className="h-4 w-4 mr-1" /> Novo</Button>
+            <div className="flex items-center gap-2 flex-wrap">
+              {partnerInfo && (
+                <Button size="sm" variant="outline" onClick={() => void handleSyncLinkedStore()} disabled={syncingPartner}>
+                  <RefreshCw className={`h-4 w-4 mr-1 ${syncingPartner ? 'animate-spin' : ''}`} />
+                  {syncingPartner ? 'Sincronizando...' : `Sincronizar com ${partnerInfo.shortLabel}`}
+                </Button>
+              )}
+              <Button size="sm" onClick={() => setShowForm(true)}><Plus className="h-4 w-4 mr-1" /> Novo</Button>
+            </div>
           )}
         </CardHeader>
         <CardContent className="space-y-4">
@@ -880,6 +933,17 @@ function UsuariosTab() {
                   </div>
                 )}
               </div>
+              {!editingId && partnerInfo && (
+                <label className="flex items-center gap-2 text-sm text-foreground cursor-pointer select-none pt-1">
+                  <input
+                    type="checkbox"
+                    checked={mirrorToPartner}
+                    onChange={e => setMirrorToPartner(e.target.checked)}
+                    className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
+                  />
+                  <span>Liberar acesso também em <strong>{partnerInfo.label}</strong></span>
+                </label>
+              )}
               {userFormError && <p className="text-sm text-destructive font-medium">{userFormError}</p>}
               <div className="flex gap-2">
                 <Button size="sm" onClick={handleSave} disabled={savingUser}><Check className="h-4 w-4 mr-1" /> {savingUser ? 'Salvando...' : editingId ? 'Atualizar' : 'Criar'}</Button>

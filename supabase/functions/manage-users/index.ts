@@ -4,6 +4,73 @@ const corsHeaders = {
 }
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1'
 import { makeTenantLoginEmail } from '../_shared/tenant-login.ts'
+import { getLinkedPartnerSlug } from '../_shared/linked-stores.ts'
+
+async function createTenantAccount(
+  adminClient: any,
+  params: {
+    tenantId: string
+    tenantSlug: string
+    email: string
+    password: string
+    name: string
+    phone?: string | null
+    role: string
+    commission?: number | string | null
+    permissionsRow?: Record<string, any> | null
+  },
+) {
+  const contact = String(params.email).trim().toLowerCase()
+  const loginEmail = makeTenantLoginEmail(params.tenantSlug)
+  const { data, error } = await adminClient.auth.admin.createUser({
+    email: loginEmail,
+    password: params.password,
+    email_confirm: true,
+    user_metadata: {
+      name: params.name,
+      role: params.role,
+      tenant_id: params.tenantId,
+      phone: params.phone || null,
+      contact_email: contact,
+    },
+  })
+  if (error) return { user: null, error }
+
+  const uid = data.user!.id
+  if (params.phone) {
+    await adminClient.from('profiles').update({ phone: params.phone }).eq('id', uid)
+  }
+
+  await adminClient.from('user_roles').upsert({ user_id: uid, role: params.role }, { onConflict: 'user_id,role' })
+
+  await adminClient.from('tenant_members').upsert(
+    { user_id: uid, tenant_id: params.tenantId, role: params.role, email: contact, login_email: loginEmail },
+    { onConflict: 'user_id,tenant_id' },
+  )
+
+  if (params.commission !== undefined && params.commission !== null && params.commission !== '') {
+    const commissionVal = parseFloat(String(params.commission).replace(',', '.')) || 0
+    await adminClient
+      .from('tenant_members')
+      .update({ commission_percentage: commissionVal })
+      .eq('user_id', uid)
+      .eq('tenant_id', params.tenantId)
+  }
+
+  if (params.permissionsRow) {
+    const permCopy: Record<string, any> = { ...params.permissionsRow }
+    delete permCopy.id
+    delete permCopy.user_id
+    delete permCopy.tenant_id
+    delete permCopy.created_at
+    delete permCopy.updated_at
+    await adminClient
+      .from('attendant_permissions')
+      .upsert({ ...permCopy, user_id: uid, tenant_id: params.tenantId }, { onConflict: 'user_id,tenant_id' })
+  }
+
+  return { user: data.user, error: null }
+}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
@@ -70,47 +137,189 @@ Deno.serve(async (req) => {
     }
 
     if (action === 'create') {
-      const { email, password, name, phone, role, tenant_id, commission } = body
+      const { email, password, name, phone, role, tenant_id, commission, mirror_to_linked_store } = body
       if (!email || !password || !name || !role || !tenant_id) return json({ error: 'Campos obrigatórios: email, senha, nome, função e loja' }, 400)
       if (String(password).length < 6) return json({ error: 'A senha deve conter no mínimo 6 caracteres.' }, 400)
 
       const contact = String(email).trim().toLowerCase()
       const { data: dup } = await adminClient.from('tenant_members').select('id').eq('tenant_id', tenant_id).ilike('email', contact).maybeSingle()
       if (dup) return json({ error: 'Este e-mail já está cadastrado nesta loja.' }, 400)
-      const { data: t } = await adminClient.from('tenants').select('slug').eq('id', tenant_id).maybeSingle()
+      const { data: t } = await adminClient.from('tenants').select('id, slug').eq('id', tenant_id).maybeSingle()
       if (!t) return json({ error: 'Loja não encontrada' }, 400)
-      const loginEmail = makeTenantLoginEmail(t.slug)
-      const { data, error } = await adminClient.auth.admin.createUser({
-        email: loginEmail, password, email_confirm: true,
-        user_metadata: { name, role, tenant_id, phone: phone || null, contact_email: contact }
+
+      const { user: createdUser, error } = await createTenantAccount(adminClient, {
+        tenantId: tenant_id,
+        tenantSlug: t.slug,
+        email: contact,
+        password,
+        name,
+        phone: phone || null,
+        role,
+        commission,
       })
-      if (error) {
-        const m = (error.message || '').toLowerCase()
-        let msg = error.message
+      if (error || !createdUser) {
+        const m = (error?.message || '').toLowerCase()
+        let msg = error?.message || 'Erro ao criar usuário.'
         if (m.includes('weak') || m.includes('pwned') || m.includes('known')) msg = 'Senha recusada por ser fraca ou já vazada na internet. Use uma senha mais forte.'
         else if (m.includes('already')) msg = 'Este e-mail já está cadastrado no sistema.'
         return json({ error: msg }, 400)
       }
 
-      const uid = data.user!.id
-      // Ensure profile has phone
-      if (phone) await adminClient.from('profiles').update({ phone }).eq('id', uid)
-
-      // Ensure role
-      await adminClient.from('user_roles').upsert({ user_id: uid, role }, { onConflict: 'user_id,role' })
-
-      // Ensure membership (trigger handles most cases, but be defensive)
-      await adminClient.from('tenant_members').upsert(
-        { user_id: uid, tenant_id, role, email: contact, login_email: loginEmail },
-        { onConflict: 'user_id,tenant_id' }
-      )
-
-      if (commission !== undefined && commission !== null) {
-        const commissionVal = parseFloat(String(commission).replace(',', '.')) || 0
-        await adminClient.from('tenant_members').update({ commission_percentage: commissionVal }).eq('user_id', uid)
+      let mirroredToPartner = false
+      if (mirror_to_linked_store === true && role !== 'superadmin') {
+        const partnerSlug = getLinkedPartnerSlug(t.slug)
+        if (partnerSlug) {
+          const { data: partnerTenant } = await adminClient
+            .from('tenants')
+            .select('id, slug, active')
+            .ilike('slug', partnerSlug)
+            .eq('active', true)
+            .maybeSingle()
+          if (partnerTenant?.id) {
+            const { data: partnerDup } = await adminClient
+              .from('tenant_members')
+              .select('id')
+              .eq('tenant_id', partnerTenant.id)
+              .ilike('email', contact)
+              .maybeSingle()
+            if (!partnerDup) {
+              const mirrored = await createTenantAccount(adminClient, {
+                tenantId: partnerTenant.id,
+                tenantSlug: partnerTenant.slug,
+                email: contact,
+                password,
+                name,
+                phone: phone || null,
+                role,
+                commission,
+              })
+              mirroredToPartner = !mirrored.error && Boolean(mirrored.user)
+            }
+          }
+        }
       }
 
-      return json({ success: true, user: data.user })
+      return json({ success: true, user: createdUser, mirroredToPartner })
+    }
+
+    if (action === 'sync_linked_store_users') {
+      let sourceTenantId = body.tenant_id as string | undefined
+      if (!sourceTenantId) {
+        const { data: callerMem } = await adminClient
+          .from('tenant_members')
+          .select('tenant_id')
+          .eq('user_id', caller.id)
+          .limit(1)
+          .maybeSingle()
+        sourceTenantId = callerMem?.tenant_id
+      }
+      if (!sourceTenantId) return json({ error: 'Loja não identificada.' }, 400)
+
+      if (!isSuperadmin) {
+        const { data: callerInTenant } = await adminClient
+          .from('tenant_members')
+          .select('id')
+          .eq('user_id', caller.id)
+          .eq('tenant_id', sourceTenantId)
+          .maybeSingle()
+        if (!callerInTenant) return json({ error: 'Forbidden' }, 403)
+      }
+
+      const { data: sourceTenant } = await adminClient
+        .from('tenants')
+        .select('id, name, slug, active')
+        .eq('id', sourceTenantId)
+        .maybeSingle()
+      if (!sourceTenant) return json({ error: 'Loja não encontrada.' }, 404)
+
+      const partnerSlug = getLinkedPartnerSlug(sourceTenant.slug)
+      if (!partnerSlug) {
+        return json({ error: 'Esta loja não possui uma loja parceira vinculada.' }, 400)
+      }
+
+      const { data: partnerTenant } = await adminClient
+        .from('tenants')
+        .select('id, name, slug, active')
+        .ilike('slug', partnerSlug)
+        .eq('active', true)
+        .maybeSingle()
+      if (!partnerTenant) return json({ error: 'Loja parceira não encontrada ou inativa.' }, 404)
+
+      const syncOneDirection = async (fromTenant: any, toTenant: any) => {
+        const { data: fromMembers } = await adminClient
+          .from('tenant_members')
+          .select('user_id, email, role, commission_percentage')
+          .eq('tenant_id', fromTenant.id)
+        const { data: toMembers } = await adminClient
+          .from('tenant_members')
+          .select('email')
+          .eq('tenant_id', toTenant.id)
+
+        const existingEmails = new Set<string>(
+          (toMembers || []).map((m: any) => String(m.email || '').trim().toLowerCase()).filter(Boolean),
+        )
+        const fromUserIds = (fromMembers || []).map((m: any) => m.user_id).filter(Boolean)
+        if (fromUserIds.length === 0) return { created: 0, skipped: 0 }
+
+        const [{ data: profiles }, { data: rolesRows }, { data: permsRows }] = await Promise.all([
+          adminClient.from('profiles').select('id, name, email, phone').in('id', fromUserIds),
+          adminClient.from('user_roles').select('user_id, role').in('user_id', fromUserIds),
+          adminClient.from('attendant_permissions').select('*').eq('tenant_id', fromTenant.id).in('user_id', fromUserIds),
+        ])
+
+        let created = 0
+        let skipped = 0
+        for (const mem of (fromMembers || [])) {
+          const prof = (profiles || []).find((p: any) => p.id === mem.user_id)
+          const userRoles = (rolesRows || []).filter((r: any) => r.user_id === mem.user_id).map((r: any) => r.role)
+          if (userRoles.includes('superadmin')) {
+            skipped += 1
+            continue
+          }
+          const contact = String(mem.email || prof?.email || '').trim().toLowerCase()
+          if (!contact || existingEmails.has(contact)) {
+            skipped += 1
+            continue
+          }
+          const role = userRoles.includes('admin')
+            ? 'admin'
+            : (userRoles[0] || mem.role || 'atendente')
+          const permRow = (permsRows || []).find((p: any) => p.user_id === mem.user_id) || null
+          const generatedPassword = `${crypto.randomUUID().replace(/-/g, '')}Aa1!`
+          const result = await createTenantAccount(adminClient, {
+            tenantId: toTenant.id,
+            tenantSlug: toTenant.slug,
+            email: contact,
+            password: generatedPassword,
+            name: prof?.name || contact.split('@')[0],
+            phone: prof?.phone || null,
+            role,
+            commission: mem.commission_percentage ?? 0,
+            permissionsRow: permRow,
+          })
+          if (!result.error && result.user) {
+            existingEmails.add(contact)
+            created += 1
+          } else {
+            skipped += 1
+          }
+        }
+        return { created, skipped }
+      }
+
+      const sourceToPartner = await syncOneDirection(sourceTenant, partnerTenant)
+      const partnerToSource = await syncOneDirection(partnerTenant, sourceTenant)
+      const createdCount = sourceToPartner.created + partnerToSource.created
+      const skippedCount = sourceToPartner.skipped + partnerToSource.skipped
+
+      return json({
+        success: true,
+        createdCount,
+        skippedCount,
+        sourceToPartner: sourceToPartner.created,
+        partnerToSource: partnerToSource.created,
+        partnerName: partnerTenant.name,
+      })
     }
 
     if (action === 'update') {

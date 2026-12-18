@@ -11,6 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useAuth } from '@/contexts/AuthContext';
 import PrintHostRunner from '@/components/PrintHostRunner';
 import { CashRegisterOverdueModal } from '@/components/CashRegisterOverdueModal';
+import { LinkedStoreSwitcher } from '@/components/LinkedStoreSwitcher';
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
@@ -38,6 +39,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             </Tooltip>
             <BackButton className="ml-1" />
             <TenantUnitBadge compact className="min-w-0 truncate" />
+            <LinkedStoreSwitcher variant="compact" className="shrink-0" />
             <HeaderClock className="ml-auto shrink-0" />
           </header>
           {/* Desktop slim back bar (hidden on home & pdv to preserve their fullscreen layout) */}
@@ -45,6 +47,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <div className="hidden md:flex items-center h-10 border-b bg-card px-4 shrink-0 gap-3">
               <BackButton />
               <TenantUnitBadge compact />
+              <LinkedStoreSwitcher variant="segmented" />
               <HeaderClock className="ml-auto" />
             </div>
           )}

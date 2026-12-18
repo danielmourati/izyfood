@@ -14,6 +14,7 @@ import {
   Package, Boxes, Users, BarChart3, Settings, Lock, Unlock, ChevronRight, Ticket,
 } from 'lucide-react';
 import { TenantUnitBadge } from '@/components/TenantUnitBadge';
+import { LinkedStoreSwitcher } from '@/components/LinkedStoreSwitcher';
 import { isVouchersEnabledForContext } from '@/lib/voucher-feature';
 
 type SectionColor = 'vendas' | 'cadastros' | 'gestao';
@@ -188,8 +189,9 @@ const Home: React.FC = () => {
     <div className="h-full overflow-y-auto p-4 sm:p-6 pb-24 max-w-6xl mx-auto">
       {/* Saudação */}
       <header className="mb-5">
-        <div className="hidden md:block mb-2">
+        <div className="hidden md:flex items-center gap-2 mb-2 flex-wrap">
           <TenantUnitBadge />
+          <LinkedStoreSwitcher variant="segmented" />
         </div>
         <h1 className="text-2xl sm:text-3xl font-heading font-bold text-foreground leading-tight">
           Seja bem-vindo(a) de volta, <span className="text-primary">{firstName}</span>!

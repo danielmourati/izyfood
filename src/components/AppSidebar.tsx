@@ -28,6 +28,7 @@ import {
   normalizeTenantUnitType,
 } from '@/lib/tenant-unit';
 import { isVouchersEnabledForContext } from '@/lib/voucher-feature';
+import { LinkedStoreSwitcher } from '@/components/LinkedStoreSwitcher';
 
 import type { AttendantPermissions } from '@/hooks/use-attendant-permissions';
 
@@ -177,6 +178,8 @@ export function AppSidebar() {
         </div>
 
         <Separator className="mx-3 w-auto" />
+
+        <LinkedStoreSwitcher variant="sidebar" collapsed={collapsed} />
 
         <SidebarGroup className="flex-1 py-2">
           <SidebarGroupContent>

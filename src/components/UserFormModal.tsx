@@ -9,6 +9,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { createClient } from '@supabase/supabase-js';
 import { toast } from 'sonner';
 import { Loader2 } from 'lucide-react';
+import { getLinkedPartnerSlug, getLinkedStoreInfo } from '@/lib/linked-stores';
 
 type Tenant = { id: string; name: string; slug: string };
 
@@ -50,10 +51,15 @@ export function UserFormModal({ open, mode, initial, tenants, onClose, onSaved }
     name: '', email: '', phone: '', role: 'atendente', tenant_id: '', password: '',
   });
   const [saving, setSaving] = useState(false);
+  const [mirrorToPartner, setMirrorToPartner] = useState(true);
+
+  const selectedTenantSlug = tenants.find(t => t.id === form.tenant_id)?.slug;
+  const partnerInfo = getLinkedStoreInfo(getLinkedPartnerSlug(selectedTenantSlug));
 
   useEffect(() => {
     if (open) {
       setForm(initial ?? { name: '', email: '', phone: '', role: 'atendente', tenant_id: tenants[0]?.id || '', password: '' });
+      setMirrorToPartner(true);
     }
   }, [open, initial, tenants]);
 
@@ -78,7 +84,12 @@ export function UserFormModal({ open, mode, initial, tenants, onClose, onSaved }
           phone: form.phone || null,
           role: form.role,
           tenant_id: form.tenant_id,
-          ...(mode === 'create' ? { password: form.password } : {}),
+          ...(mode === 'create'
+            ? {
+                password: form.password,
+                ...(partnerInfo ? { mirror_to_linked_store: mirrorToPartner } : {}),
+              }
+            : {}),
         },
       });
       if (error || (data as any)?.error) {
@@ -138,6 +149,17 @@ export function UserFormModal({ open, mode, initial, tenants, onClose, onSaved }
               </SelectContent>
             </Select>
           </div>
+          {mode === 'create' && partnerInfo && (
+            <label className="flex items-center gap-2 text-sm text-foreground cursor-pointer select-none pt-1">
+              <input
+                type="checkbox"
+                checked={mirrorToPartner}
+                onChange={e => setMirrorToPartner(e.target.checked)}
+                className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
+              />
+              <span>Criar acesso também em <strong>{partnerInfo.label}</strong></span>
+            </label>
+          )}
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose} disabled={saving}>Cancelar</Button>
