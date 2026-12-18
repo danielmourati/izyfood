@@ -37,16 +37,22 @@ async function createTenantAccount(
   if (error) return { user: null, error }
 
   const uid = data.user!.id
-  if (params.phone) {
-    await adminClient.from('profiles').update({ phone: params.phone }).eq('id', uid)
-  }
+  await adminClient
+    .from('profiles')
+    .update({
+      name: params.name,
+      email: contact,
+      ...(params.phone ? { phone: params.phone } : {}),
+    })
+    .eq('id', uid)
 
   await adminClient.from('user_roles').upsert({ user_id: uid, role: params.role }, { onConflict: 'user_id,role' })
 
-  await adminClient.from('tenant_members').upsert(
+  const { error: memberErr } = await adminClient.from('tenant_members').upsert(
     { user_id: uid, tenant_id: params.tenantId, role: params.role, email: contact, login_email: loginEmail },
     { onConflict: 'user_id,tenant_id' },
   )
+  if (memberErr) return { user: null, error: memberErr }
 
   if (params.commission !== undefined && params.commission !== null && params.commission !== '') {
     const commissionVal = parseFloat(String(params.commission).replace(',', '.')) || 0
@@ -246,20 +252,37 @@ Deno.serve(async (req) => {
       if (!partnerTenant) return json({ error: 'Loja parceira não encontrada ou inativa.' }, 404)
 
       const syncOneDirection = async (fromTenant: any, toTenant: any) => {
-        const { data: fromMembers } = await adminClient
+        const { data: fromMembers, error: fromErr } = await adminClient
           .from('tenant_members')
           .select('user_id, email, role, commission_percentage')
           .eq('tenant_id', fromTenant.id)
-        const { data: toMembers } = await adminClient
+        if (fromErr) throw new Error(`Erro ao ler equipe de ${fromTenant.name}: ${fromErr.message}`)
+
+        const { data: toMembers, error: toErr } = await adminClient
           .from('tenant_members')
-          .select('email')
+          .select('user_id, email')
           .eq('tenant_id', toTenant.id)
+        if (toErr) throw new Error(`Erro ao ler equipe de ${toTenant.name}: ${toErr.message}`)
 
         const existingEmails = new Set<string>(
           (toMembers || []).map((m: any) => String(m.email || '').trim().toLowerCase()).filter(Boolean),
         )
+        const toUserIds = (toMembers || [])
+          .filter((m: any) => !String(m.email || '').trim() && m.user_id)
+          .map((m: any) => m.user_id)
+        if (toUserIds.length > 0) {
+          const { data: toProfiles } = await adminClient
+            .from('profiles')
+            .select('id, email')
+            .in('id', toUserIds)
+          for (const p of (toProfiles || [])) {
+            const pe = String(p.email || '').trim().toLowerCase()
+            if (pe) existingEmails.add(pe)
+          }
+        }
+
         const fromUserIds = (fromMembers || []).map((m: any) => m.user_id).filter(Boolean)
-        if (fromUserIds.length === 0) return { created: 0, skipped: 0 }
+        if (fromUserIds.length === 0) return { created: 0, skipped: 0, failed: 0, errors: [] as { email: string; error: string }[] }
 
         const [{ data: profiles }, { data: rolesRows }, { data: permsRows }] = await Promise.all([
           adminClient.from('profiles').select('id, name, email, phone').in('id', fromUserIds),
@@ -269,6 +292,8 @@ Deno.serve(async (req) => {
 
         let created = 0
         let skipped = 0
+        let failed = 0
+        const errors: { email: string; error: string }[] = []
         for (const mem of (fromMembers || [])) {
           const prof = (profiles || []).find((p: any) => p.id === mem.user_id)
           const userRoles = (rolesRows || []).filter((r: any) => r.user_id === mem.user_id).map((r: any) => r.role)
@@ -301,24 +326,30 @@ Deno.serve(async (req) => {
             existingEmails.add(contact)
             created += 1
           } else {
-            skipped += 1
+            failed += 1
+            errors.push({ email: contact, error: result.error?.message || 'Erro desconhecido ao criar conta.' })
           }
         }
-        return { created, skipped }
+        return { created, skipped, failed, errors }
       }
 
       const sourceToPartner = await syncOneDirection(sourceTenant, partnerTenant)
       const partnerToSource = await syncOneDirection(partnerTenant, sourceTenant)
       const createdCount = sourceToPartner.created + partnerToSource.created
       const skippedCount = sourceToPartner.skipped + partnerToSource.skipped
+      const failedCount = sourceToPartner.failed + partnerToSource.failed
+      const errors = [...sourceToPartner.errors, ...partnerToSource.errors]
 
       return json({
-        success: true,
+        success: createdCount > 0 || failedCount === 0,
         createdCount,
         skippedCount,
+        failedCount,
+        errors,
         sourceToPartner: sourceToPartner.created,
         partnerToSource: partnerToSource.created,
         partnerName: partnerTenant.name,
+        ...(failedCount > 0 && createdCount === 0 ? { error: `${errors[0].email}: ${errors[0].error}` } : {}),
       })
     }
 

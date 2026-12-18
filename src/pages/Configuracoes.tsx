@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -735,8 +735,29 @@ interface UserRow {
   commission: number;
 }
 
+async function resolveTenantIdBySlug(slug: string): Promise<string | null> {
+  const { data, error } = await supabase.rpc('get_tenant_branding', { _slug: slug });
+  if (error || !data) return null;
+  const row = Array.isArray(data) ? data[0] : data;
+  return row?.id || null;
+}
+
+async function extractFunctionError(data: any, error: any): Promise<string | null> {
+  let msg: string | null = data?.error ? String(data.error) : null;
+  if (error) {
+    try {
+      const body = await error.context?.json?.();
+      msg = body?.error ? String(body.error) : error.message;
+    } catch {
+      msg = error.message;
+    }
+  }
+  return msg;
+}
+
 function UsuariosTab() {
   const { user } = useAuth();
+  const { slug: routeSlug } = useParams<{ slug?: string }>();
   const [users, setUsers] = useState<UserRow[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [savingUser, setSavingUser] = useState(false);
@@ -750,7 +771,9 @@ function UsuariosTab() {
   const [resetting, setResetting] = useState(false);
   const [mirrorToPartner, setMirrorToPartner] = useState(true);
   const [syncingPartner, setSyncingPartner] = useState(false);
-  const partnerInfo = getLinkedStoreInfo(getLinkedPartnerSlug(user?.tenantSlug));
+  const [syncFeedback, setSyncFeedback] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
+  const effectiveSlug = routeSlug || user?.tenantSlug;
+  const partnerInfo = getLinkedStoreInfo(getLinkedPartnerSlug(effectiveSlug));
 
   const fetchUsers = useCallback(async () => {
     // tenant_members is already filtered by RLS to current tenant
@@ -782,27 +805,112 @@ function UsuariosTab() {
   };
 
   const handleSyncLinkedStore = async () => {
-    if (!partnerInfo || !user?.tenantId) return;
+    if (!partnerInfo) return;
     setSyncingPartner(true);
+    setSyncFeedback(null);
     try {
-      const { data, error } = await supabase.functions.invoke('manage-users', {
-        body: { action: 'sync_linked_store_users', tenant_id: user.tenantId },
-      });
-      let msg: string | null = (data as any)?.error || null;
-      if (error) {
-        try { const body = await (error as any).context?.json?.(); msg = body?.error || error.message; } catch { msg = error.message; }
+      const sourceTenantId =
+        user?.tenantId && user.tenantId !== 'default'
+          ? user.tenantId
+          : effectiveSlug
+            ? await resolveTenantIdBySlug(effectiveSlug)
+            : null;
+      if (!sourceTenantId) {
+        throw new Error('Não foi possível identificar a loja atual.');
       }
+
+      const { data, error } = await supabase.functions.invoke('manage-users', {
+        body: { action: 'sync_linked_store_users', tenant_id: sourceTenantId },
+      });
+      const msg = await extractFunctionError(data, error);
+
+      // Automatic fallback when the deployed `manage-users` Edge Function doesn't have `sync_linked_store_users` yet
+      if (msg && /invalid action/i.test(msg)) {
+        const partnerTenantId = await resolveTenantIdBySlug(partnerInfo.slug);
+        if (!partnerTenantId) {
+          throw new Error(`Loja parceira (${partnerInfo.label}) não encontrada no banco.`);
+        }
+        const eligibleUsers = users.filter((u) => u.role !== 'superadmin' && u.email?.trim());
+        let created = 0;
+        let alreadyExists = 0;
+        const failures: string[] = [];
+
+        for (const u of eligibleUsers) {
+          const password = `${crypto.randomUUID().replace(/-/g, '')}Aa1!`;
+          const { data: cData, error: cError } = await supabase.functions.invoke('manage-users', {
+            body: {
+              action: 'create',
+              email: u.email.trim(),
+              password,
+              name: u.name,
+              phone: u.phone || null,
+              role: u.role,
+              tenant_id: partnerTenantId,
+              commission: u.commission,
+            },
+          });
+          const cMsg = await extractFunctionError(cData, cError);
+          if (!cMsg) {
+            created += 1;
+          } else if (cMsg.toLowerCase().includes('já está cadastrado')) {
+            alreadyExists += 1;
+          } else {
+            failures.push(`${u.email}: ${cMsg}`);
+          }
+        }
+
+        if (failures.length > 0 && created === 0) {
+          const message = `Falha ao sincronizar com ${partnerInfo.label}: ${failures[0]}`;
+          setSyncFeedback({ type: 'error', message });
+          toast.error(message);
+        } else if (created > 0) {
+          const parts = [
+            `${created} usuário(s) duplicado(s) para ${partnerInfo.label}`,
+            `${alreadyExists} já existente(s)`,
+          ];
+          if (failures.length > 0) parts.push(`${failures.length} falha(s): ${failures[0]}`);
+          const message = `${parts.join(', ')}. Execute também em ${partnerInfo.label} para sincronizar no sentido inverso.`;
+          setSyncFeedback({ type: failures.length > 0 ? 'error' : 'success', message });
+          toast.success(message);
+        } else {
+          const message = `Todos os ${alreadyExists} usuário(s) desta loja já existem em ${partnerInfo.label}. Execute também em ${partnerInfo.label} para sincronizar no sentido inverso.`;
+          setSyncFeedback({ type: 'info', message });
+          toast.info(message);
+        }
+        fetchUsers();
+        return;
+      }
+
       if (msg) throw new Error(msg);
+
       const created = Number((data as any)?.createdCount || 0);
       const skipped = Number((data as any)?.skippedCount || 0);
-      if (created > 0) {
-        toast.success(`Equipe sincronizada com ${partnerInfo.label}: ${created} usuário(s) duplicado(s), ${skipped} já existente(s).`);
+      const failed = Number((data as any)?.failedCount || 0);
+      const sourceToPartner = Number((data as any)?.sourceToPartner || 0);
+      const partnerToSource = Number((data as any)?.partnerToSource || 0);
+      const errors = Array.isArray((data as any)?.errors) ? (data as any).errors : [];
+
+      if (failed > 0 && created === 0) {
+        const firstErr = errors[0]?.error || 'Erro desconhecido';
+        const message = `Falha ao sincronizar com ${partnerInfo.label}: ${firstErr}`;
+        setSyncFeedback({ type: 'error', message });
+        toast.error(message);
+      } else if (created > 0) {
+        const details = [`${created} duplicado(s) (${sourceToPartner} ida, ${partnerToSource} volta)`, `${skipped} já existente(s)`];
+        if (failed > 0) details.push(`${failed} falha(s): ${errors[0]?.email || ''} ${errors[0]?.error || ''}`.trim());
+        const message = `Equipe sincronizada com ${partnerInfo.label}: ${details.join(', ')}.`;
+        setSyncFeedback({ type: failed > 0 ? 'error' : 'success', message });
+        toast.success(message);
       } else {
-        toast.info(`Equipes já estão sincronizadas com ${partnerInfo.label} (${skipped} verificado(s)).`);
+        const message = `Equipes já estão sincronizadas com ${partnerInfo.label} (${skipped} verificado(s)).`;
+        setSyncFeedback({ type: 'info', message });
+        toast.info(message);
       }
       fetchUsers();
     } catch (err: any) {
-      toast.error(err?.message || 'Erro ao sincronizar equipe com a loja parceira.');
+      const message = err?.message || 'Erro ao sincronizar equipe com a loja parceira.';
+      setSyncFeedback({ type: 'error', message });
+      toast.error(message);
     } finally {
       setSyncingPartner(false);
     }
@@ -839,13 +947,33 @@ function UsuariosTab() {
             ...(partnerInfo ? { mirror_to_linked_store: mirrorToPartner } : {}),
           },
         });
-        let msg: string | null = (data as any)?.error || null;
-        if (error) {
-          try { const body = await (error as any).context?.json?.(); msg = body?.error || error.message; } catch { msg = error.message; }
-        }
+        const msg = await extractFunctionError(data, error);
         if (msg) { setUserFormError(formatAuthError(msg)); return; }
+
+        let mirroredToPartner = (data as any)?.mirroredToPartner === true;
+        if (partnerInfo && mirrorToPartner && !mirroredToPartner && form.role !== 'superadmin') {
+          const partnerTenantId = await resolveTenantIdBySlug(partnerInfo.slug);
+          if (partnerTenantId) {
+            const { data: mData, error: mError } = await supabase.functions.invoke('manage-users', {
+              body: {
+                action: 'create',
+                email,
+                password: form.password,
+                name,
+                role: form.role,
+                tenant_id: partnerTenantId,
+                commission: commissionVal,
+              },
+            });
+            const mMsg = await extractFunctionError(mData, mError);
+            if (!mMsg || mMsg.toLowerCase().includes('já está cadastrado')) {
+              mirroredToPartner = true;
+            }
+          }
+        }
+
         setUserFormSuccess(
-          (data as any)?.mirroredToPartner && partnerInfo
+          mirroredToPartner && partnerInfo
             ? `Usuário ${name} criado nas duas lojas (${partnerInfo.label})!`
             : `Usuário ${name} criado!`,
         );
@@ -898,6 +1026,27 @@ function UsuariosTab() {
           )}
         </CardHeader>
         <CardContent className="space-y-4">
+          {syncFeedback && (
+            <div
+              className={`rounded-lg border px-3 py-2 text-sm flex items-start justify-between gap-2 ${
+                syncFeedback.type === 'error'
+                  ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                  : syncFeedback.type === 'success'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                    : 'border-border bg-muted/50 text-foreground'
+              }`}
+            >
+              <span>{syncFeedback.message}</span>
+              <button
+                type="button"
+                onClick={() => setSyncFeedback(null)}
+                className="shrink-0 opacity-70 hover:opacity-100"
+                aria-label="Fechar aviso"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
           {showForm && (
             <div className="border rounded-lg p-4 space-y-3 bg-muted/30">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

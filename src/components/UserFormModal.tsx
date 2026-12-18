@@ -92,10 +92,58 @@ export function UserFormModal({ open, mode, initial, tenants, onClose, onSaved }
             : {}),
         },
       });
-      if (error || (data as any)?.error) {
-        throw error || new Error((data as any)?.error);
+      let msg: string | null = (data as any)?.error ? String((data as any).error) : null;
+      if (error) {
+        try {
+          const body = await (error as any).context?.json?.();
+          msg = body?.error ? String(body.error) : error.message;
+        } catch {
+          msg = error.message;
+        }
       }
-      toast.success(mode === 'create' ? 'Usuário criado!' : 'Usuário atualizado!');
+      if (msg) {
+        throw new Error(msg);
+      }
+
+      let mirroredToPartner = (data as any)?.mirroredToPartner === true;
+      if (mode === 'create' && partnerInfo && mirrorToPartner && !mirroredToPartner && form.role !== 'superadmin') {
+        const partnerTenant = tenants.find(t => t.slug.toLowerCase() === partnerInfo.slug.toLowerCase());
+        if (partnerTenant) {
+          const { data: mData, error: mError } = await supabase.functions.invoke('manage-users', {
+            body: {
+              action: 'create',
+              name: form.name.trim(),
+              email: form.email.trim(),
+              phone: form.phone || null,
+              role: form.role,
+              tenant_id: partnerTenant.id,
+              password: form.password,
+            },
+          });
+          let mMsg: string | null = (mData as any)?.error ? String((mData as any).error) : null;
+          if (mError) {
+            try {
+              const body = await (mError as any).context?.json?.();
+              mMsg = body?.error ? String(body.error) : mError.message;
+            } catch {
+              mMsg = mError.message;
+            }
+          }
+          if (!mMsg || mMsg.toLowerCase().includes('já está cadastrado')) {
+            mirroredToPartner = true;
+          } else {
+            toast.warning(`Usuário criado, mas falhou ao espelhar em ${partnerInfo.label}: ${mMsg}`);
+          }
+        }
+      }
+
+      toast.success(
+        mode === 'create'
+          ? mirroredToPartner && partnerInfo
+            ? `Usuário criado nas duas lojas (${partnerInfo.label})!`
+            : 'Usuário criado!'
+          : 'Usuário atualizado!',
+      );
       onSaved();
       onClose();
     } catch (e: any) {
