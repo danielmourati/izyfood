@@ -40,6 +40,7 @@ export function LinkedStoreSwitcher({
   const location = useLocation();
 
   const [switchingSlug, setSwitchingSlug] = useState<string | null>(null);
+  const [confirmTargetSlug, setConfirmTargetSlug] = useState<string | null>(null);
   const [passwordPromptSlug, setPasswordPromptSlug] = useState<string | null>(null);
   const [password, setPassword] = useState('');
   const [passwordError, setPasswordError] = useState<string | null>(null);
@@ -48,10 +49,18 @@ export function LinkedStoreSwitcher({
   const group = getLinkedStoreGroup(currentSlug);
   const partnerSlug = getLinkedPartnerSlug(currentSlug);
   const partner = getLinkedStoreInfo(partnerSlug);
+  const currentStore = getLinkedStoreInfo(currentSlug);
+  const confirmTarget = getLinkedStoreInfo(confirmTargetSlug);
 
   if (group.length < 2 || !partner || !partnerSlug) return null;
 
   const isBusy = switchingSlug !== null;
+
+  const requestSwitch = (targetSlug: string) => {
+    const cleanTarget = targetSlug.trim().toLowerCase();
+    if (!cleanTarget || cleanTarget === currentSlug || isBusy) return;
+    setConfirmTargetSlug(cleanTarget);
+  };
 
   const handleSwitch = async (targetSlug: string, fallbackPassword?: string) => {
     const cleanTarget = targetSlug.trim().toLowerCase();
@@ -61,6 +70,7 @@ export function LinkedStoreSwitcher({
     const destPath = resolveSwitchDestinationPath(location.pathname, currentSlug, cleanTarget);
 
     if (user?.role === 'superadmin') {
+      setConfirmTargetSlug(null);
       clearLegacyTenantCaches();
       window.location.assign(destPath);
       return;
@@ -71,6 +81,7 @@ export function LinkedStoreSwitcher({
     try {
       const res = await switchLinkedStore(cleanTarget, fallbackPassword);
       if (res.success) {
+        setConfirmTargetSlug(null);
         setPasswordPromptSlug(null);
         setPassword('');
         toast.success(`Alternado para ${targetInfo?.label || cleanTarget}`);
@@ -78,6 +89,7 @@ export function LinkedStoreSwitcher({
         return;
       }
       if (res.needsPassword && !fallbackPassword) {
+        setConfirmTargetSlug(null);
         setPasswordPromptSlug(cleanTarget);
         return;
       }
@@ -85,6 +97,7 @@ export function LinkedStoreSwitcher({
         setPasswordError(res.error || 'Senha incorreta.');
         return;
       }
+      setConfirmTargetSlug(null);
       toast.error(res.error || 'Não foi possível trocar de loja.');
     } finally {
       setSwitchingSlug(null);
@@ -107,7 +120,7 @@ export function LinkedStoreSwitcher({
       {variant === 'compact' && (
         <button
           type="button"
-          onClick={() => void handleSwitch(partnerSlug)}
+          onClick={() => requestSwitch(partnerSlug)}
           disabled={isBusy}
           title={`Trocar para ${partner.label}`}
           className={cn(
@@ -141,7 +154,7 @@ export function LinkedStoreSwitcher({
                 key={store.slug}
                 type="button"
                 disabled={isActive || isBusy}
-                onClick={() => void handleSwitch(store.slug)}
+                onClick={() => requestSwitch(store.slug)}
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold transition-all whitespace-nowrap',
                   isActive
@@ -164,7 +177,7 @@ export function LinkedStoreSwitcher({
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => void handleSwitch(partnerSlug)}
+                onClick={() => requestSwitch(partnerSlug)}
                 aria-label={`Trocar para ${partner.label}`}
                 className={cn(
                   'mx-auto my-2 flex h-9 w-9 items-center justify-center rounded-lg border border-primary/30 bg-primary/5 text-primary hover:bg-primary/15 transition-colors disabled:opacity-60',
@@ -185,7 +198,7 @@ export function LinkedStoreSwitcher({
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => void handleSwitch(partnerSlug)}
+              onClick={() => requestSwitch(partnerSlug)}
               className="flex w-full items-center justify-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs font-bold text-primary hover:bg-primary/15 active:scale-[0.99] transition-all disabled:opacity-60"
             >
               {isBusy ? (
@@ -197,6 +210,46 @@ export function LinkedStoreSwitcher({
             </button>
           </div>
         ))}
+
+      <Dialog
+        open={Boolean(confirmTargetSlug)}
+        onOpenChange={(open) => {
+          if (!open && !isBusy) setConfirmTargetSlug(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <ArrowLeftRight className="h-4 w-4 text-primary" />
+              Trocar de estabelecimento?
+            </DialogTitle>
+            <DialogDescription>
+              Você está saindo de {currentStore?.label || 'loja atual'} para acessar {confirmTarget?.label || 'a loja parceira'}.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+            Atenção: pedidos em andamento que ainda não foram enviados nesta tela não são transferidos para a outra unidade.
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setConfirmTargetSlug(null)}
+              disabled={isBusy}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              onClick={() => confirmTargetSlug && void handleSwitch(confirmTargetSlug)}
+              disabled={isBusy}
+            >
+              {isBusy && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
+              {isBusy ? 'Trocando...' : `Ir para ${confirmTarget?.shortLabel || 'loja'}`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={Boolean(passwordPromptSlug)}
@@ -212,7 +265,7 @@ export function LinkedStoreSwitcher({
           <DialogHeader>
             <DialogTitle>Trocar para {passwordDialogTarget?.label || 'loja parceira'}</DialogTitle>
             <DialogDescription>
-              Confirme sua senha de acesso{user?.email ? ` (${user.email})` : ''} para continuar em {passwordDialogTarget?.label || 'outra unidade'}.
+              Confirme sua senha uma única vez{user?.email ? ` (${user.email})` : ''} para ativar a troca instantânea para {passwordDialogTarget?.label || 'a loja parceira'}.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handlePasswordSubmit} className="space-y-3">

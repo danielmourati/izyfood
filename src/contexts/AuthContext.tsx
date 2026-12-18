@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
+import { createClient, User as SupabaseUser } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
-import { User as SupabaseUser } from '@supabase/supabase-js';
 import { formatAuthError, withRetry } from '@/lib/auth-errors';
 import { withTimeout, TimeoutError } from '@/lib/with-timeout';
 import { type TenantUnitType, fetchTenantUnitType } from '@/lib/tenant-unit';
@@ -12,9 +12,98 @@ import {
   hasUsableSupabaseMemberResponse,
 } from '@/lib/offline-auth';
 import { isNetworkLikeError } from '@/lib/sync-outbox';
-import { clearLegacyTenantCaches } from '@/lib/linked-stores';
+import {
+  areStoresLinked,
+  clearLegacyTenantCaches,
+  clearLinkedStoreSessions,
+  getAllLinkedStoreSessions,
+  getLinkedPartnerSlug,
+  getLinkedStoreSession,
+  removeLinkedStoreSession,
+  saveLinkedStoreSession,
+} from '@/lib/linked-stores';
 
 const LOGIN_TIMEOUT_MS = 15000;
+const WARM_SESSION_TIMEOUT_MS = 4000;
+
+function createEphemeralSupabaseClient() {
+  return createClient(
+    import.meta.env.VITE_SUPABASE_URL,
+    import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    },
+  );
+}
+
+async function warmPartnerLinkedSession(
+  contactEmail: string,
+  password: string,
+  currentSlug: string,
+): Promise<void> {
+  try {
+    const cleanEmail = String(contactEmail || '').trim().toLowerCase();
+    const cleanCurrent = String(currentSlug || '').trim().toLowerCase();
+    const partnerSlug = getLinkedPartnerSlug(cleanCurrent);
+    if (!partnerSlug || !cleanEmail || cleanEmail.endsWith('@login.izyfood.internal') || !password) {
+      return;
+    }
+
+    const { data: { session: currentSession } } = await supabase.auth.getSession();
+    if (currentSession?.access_token && currentSession?.refresh_token) {
+      saveLinkedStoreSession({
+        email: cleanEmail,
+        slug: cleanCurrent,
+        access_token: currentSession.access_token,
+        refresh_token: currentSession.refresh_token,
+      });
+    }
+
+    const attemptPartnerLogin = async () => {
+      let partnerAuthEmail = cleanEmail;
+      const { data: resolved } = await withTimeout<any>(
+        supabase.rpc('resolve_tenant_login', { _slug: partnerSlug, _email: cleanEmail }),
+        WARM_SESSION_TIMEOUT_MS,
+      );
+      if (typeof resolved === 'string' && resolved) partnerAuthEmail = resolved;
+      const ephemeral = createEphemeralSupabaseClient();
+      return withTimeout(
+        ephemeral.auth.signInWithPassword({ email: partnerAuthEmail, password }),
+        WARM_SESSION_TIMEOUT_MS,
+      );
+    };
+
+    let res = await attemptPartnerLogin();
+    if (res.error || !res.data?.session) {
+      try {
+        const { data: synced } = await withTimeout<any>(
+          (supabase.rpc as any)('sync_my_linked_store_password', { _target_slug: partnerSlug }),
+          WARM_SESSION_TIMEOUT_MS,
+        );
+        if (synced === true) {
+          res = await attemptPartnerLogin();
+        }
+      } catch {
+        // Ignore if sync RPC is unavailable
+      }
+    }
+
+    if (res.data?.session?.access_token && res.data.session.refresh_token) {
+      saveLinkedStoreSession({
+        email: cleanEmail,
+        slug: partnerSlug,
+        access_token: res.data.session.access_token,
+        refresh_token: res.data.session.refresh_token,
+      });
+    }
+  } catch {
+    // Never block or break primary login if partner warmup fails
+  }
+}
 
 function getOfflineUser(userId?: string): AppUser | null {
   if (typeof window === 'undefined') return null;
@@ -412,7 +501,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setUser(null);
           return { success: false, error: 'Não foi possível confirmar o acesso à loja. Tente novamente.' };
         }
+        clearLinkedStoreSessions();
         setUser(appUser);
+        if (appUser.role !== 'superadmin' && getLinkedPartnerSlug(appUser.tenantSlug)) {
+          await warmPartnerLinkedSession(appUser.email, cleanPassword, appUser.tenantSlug);
+        }
         return { success: true, role: appUser.role, tenantSlug: appUser.tenantSlug };
       }
       if (cleanEmail) {
@@ -451,6 +544,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (res.data?.user) {
         const supaUser = res.data.user;
         localStorage.removeItem('izyfood_demo_user');
+        clearLinkedStoreSessions();
         const load = fetchAppUser(supaUser);
         try {
           const appUser = await withTimeout(load, Math.min(8000, remaining()));
@@ -468,6 +562,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             resolvedUser = appUser;
             setUser(appUser);
           }
+        }
+        if (resolvedUser && resolvedUser.role !== 'superadmin' && getLinkedPartnerSlug(resolvedUser.tenantSlug)) {
+          await warmPartnerLinkedSession(resolvedUser.email, cleanPassword, resolvedUser.tenantSlug);
         }
       }
 
@@ -511,18 +608,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     applyingGeneralLogin.current = true;
     try {
-      if (fallbackPassword) {
-        let contactEmail = user?.email?.trim().toLowerCase() || '';
-        if ((!contactEmail || contactEmail.endsWith('@login.izyfood.internal')) && user?.id) {
-          const [{ data: memRow }, { data: profRow }] = await Promise.all([
-            supabase.from('tenant_members').select('email').eq('user_id', user.id).limit(1).maybeSingle(),
-            supabase.from('profiles').select('email').eq('id', user.id).maybeSingle(),
-          ]);
-          const recovered = [memRow?.email, profRow?.email]
-            .map(v => (typeof v === 'string' ? v.trim().toLowerCase() : ''))
-            .find(e => e && !e.endsWith('@login.izyfood.internal'));
-          if (recovered) contactEmail = recovered;
+      const currentSlug = (user?.tenantSlug || '').trim().toLowerCase();
+      if (currentSlug && !areStoresLinked(currentSlug, cleanTarget)) {
+        return { success: false, error: 'Troca não permitida para esta loja.' };
+      }
+
+      let contactEmail = user?.email?.trim().toLowerCase() || '';
+      if ((!contactEmail || contactEmail.endsWith('@login.izyfood.internal')) && user?.id) {
+        const [{ data: memRow }, { data: profRow }] = await Promise.all([
+          supabase.from('tenant_members').select('email').eq('user_id', user.id).limit(1).maybeSingle(),
+          supabase.from('profiles').select('email').eq('id', user.id).maybeSingle(),
+        ]);
+        const recovered = [memRow?.email, profRow?.email]
+          .map(v => (typeof v === 'string' ? v.trim().toLowerCase() : ''))
+          .find(e => e && !e.endsWith('@login.izyfood.internal'));
+        if (recovered) contactEmail = recovered;
+      }
+
+      const { data: { session: currentSession } } = await supabase.auth.getSession();
+      if (
+        currentSession?.access_token &&
+        currentSession?.refresh_token &&
+        contactEmail &&
+        currentSlug &&
+        getLinkedPartnerSlug(currentSlug)
+      ) {
+        saveLinkedStoreSession({
+          email: contactEmail,
+          slug: currentSlug,
+          access_token: currentSession.access_token,
+          refresh_token: currentSession.refresh_token,
+        });
+      }
+
+      const restoreCurrentSession = async () => {
+        if (currentSession?.access_token && currentSession?.refresh_token) {
+          await withTimeout(
+            supabase.auth.setSession({
+              access_token: currentSession.access_token,
+              refresh_token: currentSession.refresh_token,
+            }),
+            5000,
+          ).catch(() => {});
         }
+      };
+
+      if (fallbackPassword) {
         if (!contactEmail) return { success: false, error: 'E-mail do usuário não encontrado.' };
 
         const attemptPartnerSignIn = async () => {
@@ -555,7 +686,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             // RPC may not be applied yet; fall through to friendly error message
           }
         }
-        if (res.error || !res.data?.user) {
+        if (res.error || !res.data?.user || !res.data?.session) {
           if (authEmail !== contactEmail) {
             return {
               success: false,
@@ -564,14 +695,60 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           return { success: false, error: formatAuthError(res.error) || 'Senha incorreta.' };
         }
-        clearLegacyTenantCaches();
         const appUser = await withTimeout(fetchAppUser(res.data.user), LOGIN_TIMEOUT_MS);
         if (!appUser || appUser.tenantSlug.toLowerCase() !== cleanTarget) {
+          await restoreCurrentSession();
           return { success: false, error: 'Não foi possível confirmar o acesso à loja parceira.' };
         }
+        saveLinkedStoreSession({
+          email: contactEmail,
+          slug: cleanTarget,
+          access_token: res.data.session.access_token,
+          refresh_token: res.data.session.refresh_token,
+        });
+        clearLegacyTenantCaches();
         try { localStorage.setItem(CACHED_USER_KEY, JSON.stringify(appUser)); } catch {}
         setUser(appUser);
         return { success: true };
+      }
+
+      // Instant zero-friction switch using vaulted session tokens
+      if (contactEmail) {
+        const vaulted = getLinkedStoreSession(contactEmail, cleanTarget);
+        if (vaulted) {
+          try {
+            const { data: sessionData, error: sessionError } = await withTimeout(
+              supabase.auth.setSession({
+                access_token: vaulted.access_token,
+                refresh_token: vaulted.refresh_token,
+              }),
+              LOGIN_TIMEOUT_MS,
+            );
+            if (!sessionError && sessionData.user && sessionData.session) {
+              const appUser = await withTimeout(fetchAppUser(sessionData.user), LOGIN_TIMEOUT_MS);
+              if (
+                appUser &&
+                appUser.tenantSlug.toLowerCase() === cleanTarget &&
+                appUser.email.trim().toLowerCase() === contactEmail
+              ) {
+                saveLinkedStoreSession({
+                  email: contactEmail,
+                  slug: cleanTarget,
+                  access_token: sessionData.session.access_token,
+                  refresh_token: sessionData.session.refresh_token,
+                });
+                clearLegacyTenantCaches();
+                try { localStorage.setItem(CACHED_USER_KEY, JSON.stringify(appUser)); } catch {}
+                setUser(appUser);
+                return { success: true };
+              }
+            }
+          } catch {
+            // Token expired or refresh failed; purge and fall through
+          }
+          removeLinkedStoreSession(cleanTarget);
+          await restoreCurrentSession();
+        }
       }
 
       const { data, error } = await withTimeout(
@@ -596,7 +773,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return {
           success: false,
           needsPassword: true,
-          error: 'Confirme sua senha para trocar de loja.',
+          error: 'Confirme sua senha uma única vez para ativar a troca rápida entre lojas.',
         };
       }
       if (data?.code === 'NO_PARTNER_ACCOUNT') {
@@ -633,6 +810,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(null);
         return { success: false, error: 'Não foi possível confirmar o acesso à loja parceira.' };
       }
+      if (contactEmail && sessionData.session?.access_token && sessionData.session?.refresh_token) {
+        saveLinkedStoreSession({
+          email: contactEmail,
+          slug: cleanTarget,
+          access_token: sessionData.session.access_token,
+          refresh_token: sessionData.session.refresh_token,
+        });
+      }
       try { localStorage.setItem(CACHED_USER_KEY, JSON.stringify(appUser)); } catch {}
       setUser(appUser);
       return { success: true };
@@ -647,10 +832,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = async () => {
+    const vaulted = getAllLinkedStoreSessions();
+    clearLinkedStoreSessions();
+    let currentRefreshToken: string | undefined;
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      currentRefreshToken = session?.refresh_token;
+    } catch {
+      // Ignore session read error during logout
+    }
     localStorage.removeItem('izyfood_demo_user');
     localStorage.removeItem('izyfood_cached_user');
     localStorage.removeItem(OFFLINE_USER_KEY);
     setIsOfflineAuth(false);
+    await Promise.all(
+      vaulted
+        .filter(entry => entry.refresh_token && entry.refresh_token !== currentRefreshToken)
+        .map(async entry => {
+          try {
+            const ephemeral = createEphemeralSupabaseClient();
+            await withTimeout(
+              ephemeral.auth.setSession({
+                access_token: entry.access_token,
+                refresh_token: entry.refresh_token,
+              }),
+              2500,
+            );
+            await withTimeout(ephemeral.auth.signOut({ scope: 'local' }), 2500);
+          } catch {
+            // Best-effort revocation only
+          }
+        }),
+    );
     try {
       await supabase.auth.signOut();
     } catch (err) {
