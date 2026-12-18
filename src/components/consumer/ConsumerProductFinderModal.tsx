@@ -8,6 +8,7 @@ import { Product, ProductCategory } from '@/types';
 import { useStore } from '@/contexts/StoreContext';
 import { fmt } from '@/lib/utils';
 import { getMinimumProductPrice, isPizzaOrCalzoneCategory } from '@/lib/pizza';
+import { isWeightedProduct } from '@/lib/weight';
 
 interface ConsumerProductFinderModalProps {
   open: boolean;
@@ -242,7 +243,9 @@ export function ConsumerProductFinderModal({
                             </td>
                             <td className="py-2.5 px-3 font-semibold">{prod.name}</td>
                             <td className="py-2.5 px-3 text-right font-bold">
-                              {isPizzaOrCalzoneCategory(cat) ? `a partir de R$ ${fmt(getMinimumProductPrice(prod, cat))}` : `R$ ${fmt(prod.price)}`}
+                              {isPizzaOrCalzoneCategory(cat)
+                                ? `a partir de R$ ${fmt(getMinimumProductPrice(prod, cat))}`
+                                : `R$ ${fmt(prod.price)}${isWeightedProduct(prod) ? '/kg' : ''}`}
                             </td>
 
                             {/* Adicionar (F11) Button */}
@@ -301,7 +304,9 @@ export function ConsumerProductFinderModal({
 
                       <div className="mt-3 flex items-center justify-between">
                         <span className="font-extrabold text-sm text-emerald-600 dark:text-emerald-400">
-                          {isPizzaOrCalzoneCategory(cat) ? `a partir de R$ ${fmt(getMinimumProductPrice(prod, cat))}` : `R$ ${fmt(prod.price)}`}
+                          {isPizzaOrCalzoneCategory(cat)
+                            ? `a partir de R$ ${fmt(getMinimumProductPrice(prod, cat))}`
+                            : `R$ ${fmt(prod.price)}${isWeightedProduct(prod) ? '/kg' : ''}`}
                         </span>
                         <div className="flex gap-1">
                           <button

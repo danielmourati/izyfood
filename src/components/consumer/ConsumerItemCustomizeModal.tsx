@@ -8,6 +8,13 @@ import { Product, OrderItem, SelectedComplement, ProductNoteOption } from '@/typ
 import { useStore } from '@/contexts/StoreContext';
 import { fmt, isBorderOption, isObservationOption, isPriorityObservationOption, sortAllAdditionalsFirst, sortObservationsFirst } from '@/lib/utils';
 import { getFlavorLimitState, getPreselectedFlavorsForProduct as basePreselect, tenantAllowsFlavorPreselect } from '@/lib/flavor-limits';
+import {
+  type WeightUnit,
+  calculateWeightedItemSubtotal,
+  formatWeightInputValue,
+  isWeightedProduct,
+  parseWeightToKg,
+} from '@/lib/weight';
 import { useAuth } from '@/contexts/AuthContext';
 
 interface ConsumerItemCustomizeModalProps {
@@ -16,8 +23,10 @@ interface ConsumerItemCustomizeModalProps {
   product: Product | null;
   itemToEdit?: OrderItem | null;
   initialComplements?: SelectedComplement[];
+  initialWeightKg?: number;
   onConfirm: (payload: {
     quantity: number;
+    weight?: number;
     selectedNotes: string[];
     otherNotes: string;
     selectedComplements: SelectedComplement[];
@@ -30,6 +39,7 @@ export function ConsumerItemCustomizeModal({
   product,
   itemToEdit,
   initialComplements,
+  initialWeightKg,
   onConfirm,
 }: ConsumerItemCustomizeModalProps) {
   const { noteOptions, categories } = useStore();
@@ -37,6 +47,8 @@ export function ConsumerItemCustomizeModal({
   const allowPreselect = tenantAllowsFlavorPreselect(user?.tenantSlug);
   const getPreselectedFlavorsForProduct: typeof basePreselect = (...args) => allowPreselect ? basePreselect(...args) : [];
   const [quantity, setQuantity] = useState<number>(1);
+  const [weightUnit, setWeightUnit] = useState<WeightUnit>('g');
+  const [weightInput, setWeightInput] = useState<string>('');
   const [selectedObs, setSelectedObs] = useState<string[]>([]);
   const [otherNotes, setOtherNotes] = useState<string>('');
   const [complements, setComplements] = useState<SelectedComplement[]>([]);
@@ -77,6 +89,15 @@ export function ConsumerItemCustomizeModal({
 
   useEffect(() => {
     if (open) {
+      const seedWeight = itemToEdit?.weight ?? initialWeightKg;
+      if (seedWeight && seedWeight > 0) {
+        const nextUnit: WeightUnit = seedWeight >= 1 ? 'kg' : 'g';
+        setWeightUnit(nextUnit);
+        setWeightInput(formatWeightInputValue(seedWeight, nextUnit));
+      } else {
+        setWeightUnit('g');
+        setWeightInput('');
+      }
       if (itemToEdit) {
         setQuantity(itemToEdit.quantity || 1);
         const existing = itemToEdit.selectedComplements || [];
@@ -96,7 +117,7 @@ export function ConsumerItemCustomizeModal({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, itemToEdit?.id, product?.id, initialComplements]);
+  }, [open, itemToEdit?.id, product?.id, initialComplements, initialWeightKg]);
 
   if (!open || !product) return null;
 
@@ -177,18 +198,44 @@ export function ConsumerItemCustomizeModal({
   const paidSelectedCount = paidOptions.filter(c => getCompQty(c.name, c.classification) > 0).length;
 
 
+  const isWeighted =
+    isWeightedProduct(product) ||
+    Boolean(itemToEdit?.weight && itemToEdit.weight > 0) ||
+    Boolean(initialWeightKg && initialWeightKg > 0);
+  const weightKg = isWeighted ? parseWeightToKg(weightInput, weightUnit) : 0;
+
   const flavorLimit = getFlavorLimitState(category, complements, product, preselectedFlavorCount, flavorOptions.length);
   const compsTotalUnit = complements.reduce((sum, c) => sum + c.price * c.quantity, 0);
   const unitPrice = (product.price || 0) + compsTotalUnit;
-  const totalPrice = unitPrice * quantity;
+  const totalPrice = isWeighted
+    ? calculateWeightedItemSubtotal(weightKg, product.price || 0, complements)
+    : unitPrice * quantity;
+
+  const handleWeightUnitSwitch = (nextUnit: WeightUnit) => {
+    if (nextUnit === weightUnit) return;
+    setWeightUnit(nextUnit);
+    setWeightInput(formatWeightInputValue(weightKg, nextUnit));
+  };
+
+  const handleWeightInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (weightUnit === 'g') {
+      const raw = e.target.value.replace(/\D/g, '');
+      if (/^\d{0,6}$/.test(raw)) setWeightInput(raw);
+      return;
+    }
+    const raw = e.target.value.replace(',', '.');
+    if (/^\d{0,3}\.?\d{0,3}$/.test(raw)) setWeightInput(raw);
+  };
 
   const handleSave = () => {
     if (!flavorLimit.canConfirm) return;
+    if (isWeighted && weightKg <= 0) return;
     const sortedNotes = [...selectedObs].sort(
       (a, b) => Number(isPriorityObservationOption(b)) - Number(isPriorityObservationOption(a))
     );
     onConfirm({
-      quantity,
+      quantity: isWeighted ? 1 : quantity,
+      ...(isWeighted ? { weight: weightKg } : {}),
       selectedNotes: sortedNotes,
       otherNotes: otherNotes.trim(),
       selectedComplements: complements,
@@ -215,38 +262,72 @@ export function ConsumerItemCustomizeModal({
           </Button>
         </div>
 
-        {/* Sub-header Bar (Quantity, Item Name, Total Price) */}
+        {/* Sub-header Bar (Quantity or Weight, Item Name, Total Price) */}
         <div className="bg-muted/30 px-4 py-3 border-b border-border flex items-center justify-between shrink-0 gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            {/* Quantity Selector */}
-            <div className="flex items-center bg-background border border-input rounded">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                onClick={() => setQuantity(q => Math.max(1, q - 1))}
-                className="w-8 h-8 rounded-none text-primary hover:bg-muted font-bold text-lg border-r border-input"
-              >
-                <Minus className="h-4 w-4" />
-              </Button>
-              <span className="w-10 text-center font-bold text-base text-foreground">{quantity}</span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                onClick={() => setQuantity(q => q + 1)}
-                className="w-8 h-8 rounded-none text-primary hover:bg-muted font-bold text-lg border-l border-input"
-              >
-                <Plus className="h-4 w-4" />
-              </Button>
-            </div>
+            {isWeighted ? (
+              <div className="flex items-center bg-background border border-input rounded overflow-hidden shrink-0">
+                <input
+                  type="text"
+                  inputMode={weightUnit === 'g' ? 'numeric' : 'decimal'}
+                  value={weightUnit === 'kg' ? weightInput.replace('.', ',') : weightInput}
+                  onChange={handleWeightInputChange}
+                  placeholder={weightUnit === 'g' ? '0' : '0,000'}
+                  aria-label={weightUnit === 'g' ? 'Peso em gramas' : 'Peso em quilos'}
+                  className="w-16 h-8 px-2 text-center font-bold text-sm text-foreground bg-transparent outline-none tabular-nums"
+                />
+                <div className="flex border-l border-input text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => handleWeightUnitSwitch('g')}
+                    className={`px-2 h-8 transition-colors ${weightUnit === 'g' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'}`}
+                  >
+                    g
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleWeightUnitSwitch('kg')}
+                    className={`px-2 h-8 border-l border-input transition-colors ${weightUnit === 'kg' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'}`}
+                  >
+                    kg
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* Quantity Selector */
+              <div className="flex items-center bg-background border border-input rounded">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setQuantity(q => Math.max(1, q - 1))}
+                  className="w-8 h-8 rounded-none text-primary hover:bg-muted font-bold text-lg border-r border-input"
+                >
+                  <Minus className="h-4 w-4" />
+                </Button>
+                <span className="w-10 text-center font-bold text-base text-foreground">{quantity}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setQuantity(q => q + 1)}
+                  className="w-8 h-8 rounded-none text-primary hover:bg-muted font-bold text-lg border-l border-input"
+                >
+                  <Plus className="h-4 w-4" />
+                </Button>
+              </div>
+            )}
 
             {/* Product Title */}
             <div className="min-w-0 max-w-md">
               <h2 className="text-sm sm:text-lg font-bold text-foreground truncate">{product.name}</h2>
-              {product.description && (
+              {isWeighted ? (
+                <p className="text-xs font-medium text-muted-foreground truncate">
+                  R$ {fmt(product.price)}/kg
+                </p>
+              ) : product.description ? (
                 <p className="text-xs text-muted-foreground truncate">{product.description}</p>
-              )}
+              ) : null}
             </div>
           </div>
 
@@ -444,7 +525,7 @@ export function ConsumerItemCustomizeModal({
           {flavorLimit.missingMessage && <span className="self-center text-xs font-medium text-destructive">{flavorLimit.missingMessage}</span>}
           <Button
             onClick={handleSave}
-            disabled={!flavorLimit.canConfirm}
+            disabled={!flavorLimit.canConfirm || (isWeighted && weightKg <= 0)}
             className="w-full bg-success hover:bg-success/90 text-success-foreground text-sm h-12 px-5 flex items-center gap-2 font-bold shadow-md active:scale-95 transition-all"
           >
             <Check className="h-4 w-4 stroke-[3]" /> OK

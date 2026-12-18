@@ -15,10 +15,18 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { ConsumerProductFinderModal } from './ConsumerProductFinderModal';
 import { ConsumerItemCustomizeModal } from './ConsumerItemCustomizeModal';
 import { PizzaOrderStep } from './PizzaOrderStep';
+import { WeightModal } from '@/components/WeightModal';
 import { CheckoutModal } from '@/components/CheckoutModal';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { ensureOrderOpener, fmt } from '@/lib/utils';
 import { getMinimumProductPrice, isPizzaOrCalzoneCategory } from '@/lib/pizza';
+import {
+  calculateWeightedItemSubtotal,
+  calculateWeightedPrice,
+  formatWeightKg,
+  formatWeightShort,
+  isWeightedProduct,
+} from '@/lib/weight';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
 
@@ -136,6 +144,12 @@ export function ConsumerOrderModal({
   const [preselectedCustomizeComplements, setPreselectedCustomizeComplements] = useState<SelectedComplement[] | undefined>(undefined);
   const [pizzaModalCategory, setPizzaModalCategory] = useState<ProductCategory | null>(null);
   const [pizzaInitialProduct, setPizzaInitialProduct] = useState<Product | null>(null);
+  const [weightModalState, setWeightModalState] = useState<{
+    product: Product;
+    editingItem?: OrderItem | null;
+    openCustomizeAfter?: boolean;
+  } | null>(null);
+  const [pendingCustomizeWeightKg, setPendingCustomizeWeightKg] = useState<number | undefined>(undefined);
 
   useEffect(() => {
     if (open && order) {
@@ -590,6 +604,10 @@ export function ConsumerOrderModal({
       setPizzaInitialProduct(prod);
       return;
     }
+    if (isWeightedProduct(prod)) {
+      setWeightModalState({ product: prod, editingItem: null, openCustomizeAfter: false });
+      return;
+    }
     const flavorCheck = getFlavorLimitState(cat, [], prod, 0, (storeNoteOptions ?? []).filter(o =>
       o.active !== false && o.type === 'complement' && (o.classification === 'flavor' || o.classification === 'both') &&
       (!prod.categoryId || (o.categoryIds ?? []).includes(prod.categoryId))).length);
@@ -737,10 +755,73 @@ export function ConsumerOrderModal({
       setPizzaInitialProduct(prod);
       return;
     }
+    if (isWeightedProduct(prod)) {
+      setWeightModalState({ product: prod, editingItem: null, openCustomizeAfter: true });
+      return;
+    }
     setPreselectedCustomizeComplements(undefined);
+    setPendingCustomizeWeightKg(undefined);
     setSelectedProduct(prod);
     setEditingItem(null);
     setCustomizeOpen(true);
+  };
+
+  const handleConfirmWeight = (weightKg: number, options?: { openCustomize?: boolean }) => {
+    if (!weightModalState || !currentOrder || !(weightKg > 0)) return;
+    const { product: prod, editingItem: targetEdit, openCustomizeAfter } = weightModalState;
+    setWeightModalState(null);
+
+    if (options?.openCustomize || openCustomizeAfter) {
+      setPreselectedCustomizeComplements(undefined);
+      setSelectedProduct(prod);
+      setEditingItem(targetEdit ?? null);
+      setPendingCustomizeWeightKg(weightKg);
+      setCustomizeOpen(true);
+      return;
+    }
+
+    let updatedItems: OrderItem[];
+    if (targetEdit) {
+      updatedItems = items.map(i =>
+        i.id === targetEdit.id
+          ? {
+              ...i,
+              weight: weightKg,
+              quantity: 1,
+              subtotal: calculateWeightedItemSubtotal(weightKg, targetEdit.price, targetEdit.selectedComplements),
+              printed: false,
+            }
+          : i,
+      );
+    } else {
+      const newItem: OrderItem = {
+        id: crypto.randomUUID(),
+        productId: prod.id,
+        name: prod.name,
+        price: prod.price,
+        quantity: 1,
+        weight: weightKg,
+        subtotal: calculateWeightedPrice(weightKg, prod.price),
+        addedBy: user?.id,
+        addedByName: user?.name,
+        printed: false,
+      };
+      updatedItems = [...items, newItem];
+      setSelectedMobileProduct(null);
+      setSelectedMobileItemId(newItem.id);
+    }
+
+    const updatedTotal = updatedItems.reduce((s, i) => s + i.subtotal, 0);
+    const updatedOrder: Order = {
+      ...currentOrder,
+      items: updatedItems,
+      total: updatedTotal,
+      isLocked: false,
+    };
+    setIsLocked(false);
+    setCurrentOrder(updatedOrder);
+    onSaveOrder(updatedOrder);
+    toast.success(targetEdit ? 'Peso atualizado!' : `Adicionado: ${prod.name} (${formatWeightShort(weightKg)})`);
   };
 
   const handleCustomizeSelectedMobileProduct = () => {
@@ -788,15 +869,19 @@ export function ConsumerOrderModal({
   // Confirm item customization
   const handleConfirmCustomization = (payload: {
     quantity: number;
+    weight?: number;
     selectedNotes: string[];
     otherNotes: string;
     selectedComplements: NonNullable<OrderItem['selectedComplements']>;
   }) => {
     if (!selectedProduct) return;
 
+    const isWeightedPayload = Boolean(payload.weight && payload.weight > 0);
     const compsTotal = payload.selectedComplements.reduce((acc, c) => acc + c.price * c.quantity, 0);
     const unitPrice = selectedProduct.price + compsTotal;
-    const itemSubtotal = unitPrice * payload.quantity;
+    const itemSubtotal = isWeightedPayload
+      ? calculateWeightedItemSubtotal(payload.weight!, selectedProduct.price, payload.selectedComplements)
+      : unitPrice * payload.quantity;
 
     const notesParts = [...payload.selectedNotes];
     if (payload.otherNotes) notesParts.push(payload.otherNotes);
@@ -809,7 +894,8 @@ export function ConsumerOrderModal({
         if (i.id === editingItem.id) {
           return {
             ...i,
-            quantity: payload.quantity,
+            quantity: isWeightedPayload ? 1 : payload.quantity,
+            ...(isWeightedPayload ? { weight: payload.weight } : {}),
             selectedNotes: payload.selectedNotes,
             otherNotes: payload.otherNotes,
             selectedComplements: payload.selectedComplements,
@@ -826,7 +912,8 @@ export function ConsumerOrderModal({
         productId: selectedProduct.id,
         name: selectedProduct.name,
         price: selectedProduct.price,
-        quantity: payload.quantity,
+        quantity: isWeightedPayload ? 1 : payload.quantity,
+        ...(isWeightedPayload ? { weight: payload.weight } : {}),
         selectedNotes: payload.selectedNotes,
         otherNotes: payload.otherNotes,
         selectedComplements: payload.selectedComplements,
@@ -856,6 +943,7 @@ export function ConsumerOrderModal({
     onSaveOrder(updatedOrder);
     setCustomizeOpen(false);
     setPreselectedCustomizeComplements(undefined);
+    setPendingCustomizeWeightKg(undefined);
     setPizzaInitialProduct(null);
     setPizzaModalCategory(null);
     toast.success(editingItem ? 'Item atualizado!' : `Adicionado: ${selectedProduct.name}`);
@@ -1354,7 +1442,7 @@ export function ConsumerOrderModal({
                         const isSelected = selectedMobileProduct?.id === prod.id;
                         const displayPrice = isPizzaOrCalzoneCategory(catObj)
                           ? `a partir de R$ ${fmt(getMinimumProductPrice(prod, catObj))}`
-                          : `R$ ${fmt(prod.price)}`;
+                          : `R$ ${fmt(prod.price)}${isWeightedProduct(prod) ? '/kg' : ''}`;
 
                         return (
                           <button
@@ -1386,29 +1474,62 @@ export function ConsumerOrderModal({
                       <div className="flex justify-between items-center text-sm font-extrabold px-1">
                         <div className="flex items-center gap-1.5 truncate">
                           <Check className="h-4 w-4 shrink-0 text-white" />
-                          <span className="truncate">{footerItem ? `${footerItem.name} R$ ${fmt(itemUnitPrice(footerItem))}` : `${selectedMobileProduct.name} R$ ${fmt(selectedMobileProduct.price)}`}</span>
+                          <span className="truncate">
+                            {footerItem
+                              ? footerItem.weight
+                                ? `${footerItem.name} · R$ ${fmt(footerItem.subtotal)}`
+                                : `${footerItem.name} R$ ${fmt(itemUnitPrice(footerItem))}`
+                              : `${selectedMobileProduct.name} R$ ${fmt(selectedMobileProduct.price)}`}
+                          </span>
                         </div>
                         <span className="bg-[#0099ff] text-white text-xs font-black px-2.5 py-1 rounded-md shadow-xs shrink-0">
-                          x{footerItem ? footerItem.quantity : items.find(i => i.productId === selectedMobileProduct.id)?.quantity || 1}
+                          {footerItem?.weight
+                            ? formatWeightShort(footerItem.weight)
+                            : `x${footerItem ? footerItem.quantity : items.find(i => i.productId === selectedMobileProduct.id)?.quantity || 1}`}
                         </span>
                       </div>
 
                       {/* Quantity Controls Row */}
                       <div className="grid grid-cols-4 gap-2">
-                        <button
-                          onClick={() => footerItem ? handleFooterItemQuantity(1) : handleAddDirect(selectedMobileProduct)}
-                          aria-label="Adicionar uma unidade"
-                          className="bg-white hover:bg-slate-100 text-[#3e2b20] font-black h-11 rounded-lg shadow flex items-center justify-center text-base active:scale-95 border border-[#e0dcd3]"
-                        >
-                          + 1
-                        </button>
-                        <button
-                          onClick={() => footerItem ? handleFooterItemQuantity(-1) : handleDecrementDirect(selectedMobileProduct)}
-                          aria-label="Remover uma unidade"
-                          className="bg-white hover:bg-slate-100 text-[#3e2b20] font-black h-11 rounded-lg shadow flex items-center justify-center text-base active:scale-95 border border-[#e0dcd3]"
-                        >
-                          - 1
-                        </button>
+                        {footerItem?.weight ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const catalogProd = products.find(p => p.id === footerItem.productId) || {
+                                id: footerItem.productId,
+                                name: footerItem.name,
+                                price: footerItem.price,
+                                categoryId: '',
+                                type: 'weight' as const,
+                                unit: 'kg',
+                                stock: 999,
+                                loyaltyEligible: false,
+                                controlStock: false,
+                              };
+                              setWeightModalState({ product: catalogProd, editingItem: footerItem, openCustomizeAfter: false });
+                            }}
+                            className="col-span-2 bg-white hover:bg-slate-100 text-[#3e2b20] font-black h-11 rounded-lg shadow flex items-center justify-center text-sm active:scale-95 border border-[#e0dcd3]"
+                          >
+                            Alterar peso
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              onClick={() => footerItem ? handleFooterItemQuantity(1) : handleAddDirect(selectedMobileProduct)}
+                              aria-label="Adicionar uma unidade"
+                              className="bg-white hover:bg-slate-100 text-[#3e2b20] font-black h-11 rounded-lg shadow flex items-center justify-center text-base active:scale-95 border border-[#e0dcd3]"
+                            >
+                              + 1
+                            </button>
+                            <button
+                              onClick={() => footerItem ? handleFooterItemQuantity(-1) : handleDecrementDirect(selectedMobileProduct)}
+                              aria-label="Remover uma unidade"
+                              className="bg-white hover:bg-slate-100 text-[#3e2b20] font-black h-11 rounded-lg shadow flex items-center justify-center text-base active:scale-95 border border-[#e0dcd3]"
+                            >
+                              - 1
+                            </button>
+                          </>
+                        )}
                         <button
                           onClick={() => footerItem ? handleFooterItemRemove() : handleRemoveDirect(selectedMobileProduct)}
                           aria-label="Excluir item"
@@ -1548,7 +1669,9 @@ export function ConsumerOrderModal({
                           )}
                         </div>
                         <div className="text-[11px] text-muted-foreground">
-                          {item.quantity}x R$ {fmt(item.price)}
+                          {item.weight
+                            ? `${formatWeightKg(item.weight)} × R$ ${fmt(item.price)}/kg`
+                            : `${item.quantity}x R$ ${fmt(item.price)}`}
                         </div>
                         <OrderItemDetails item={item} compact />
                       </div>
@@ -1828,15 +1951,27 @@ export function ConsumerOrderModal({
           </Dialog>
         </div>
 
+        <WeightModal
+          open={Boolean(weightModalState)}
+          onClose={() => setWeightModalState(null)}
+          productName={weightModalState?.product.name || ''}
+          pricePerKg={weightModalState?.editingItem?.price ?? weightModalState?.product.price ?? 0}
+          initialWeightKg={weightModalState?.editingItem?.weight}
+          allowCustomize={!weightModalState?.openCustomizeAfter}
+          onConfirm={handleConfirmWeight}
+        />
+
         <ConsumerItemCustomizeModal
           open={customizeOpen}
           onClose={() => {
             setCustomizeOpen(false);
             setPreselectedCustomizeComplements(undefined);
+            setPendingCustomizeWeightKg(undefined);
           }}
           product={selectedProduct}
           itemToEdit={editingItem}
           initialComplements={preselectedCustomizeComplements}
+          initialWeightKg={pendingCustomizeWeightKg}
           onConfirm={handleConfirmCustomization}
         />
 
@@ -1847,7 +1982,7 @@ export function ConsumerOrderModal({
           description="Informe a Senha Mestra do estabelecimento para autorizar a exclusão deste item. A ação será registrada nos logs de auditoria."
           summaryText={(() => {
             const it = items.find(i => i.id === pendingRemoveId);
-            return it ? `${it.quantity}x ${it.name} — R$ ${fmt(it.subtotal)}${it.printed ? ' (Impresso na cozinha)' : ''}` : undefined;
+            return it ? `${it.weight ? formatWeightShort(it.weight) : `${it.quantity}x`} ${it.name} — R$ ${fmt(it.subtotal)}${it.printed ? ' (Impresso na cozinha)' : ''}` : undefined;
           })()}
           target="item"
           entityId={currentOrder?.id}
@@ -1957,7 +2092,7 @@ export function ConsumerOrderModal({
                             <span className="text-primary font-bold shrink-0">
                               {isPizzaOrCalzoneCategory(prodCat)
                                 ? `a partir de R$ ${fmt(getMinimumProductPrice(prod, prodCat))}`
-                                : `R$ ${fmt(prod.price)}`}
+                                : `R$ ${fmt(prod.price)}${isWeightedProduct(prod) ? '/kg' : ''}`}
                             </span>
                           </button>
                         );
@@ -2130,8 +2265,8 @@ export function ConsumerOrderModal({
                     <tbody className="divide-y divide-border/60 text-foreground">
                       {filteredItems.map(item => (
                         <tr key={item.id} className="hover:bg-muted/30 transition-colors">
-                          <td className="py-3 px-3 text-center font-bold text-primary">
-                            {item.quantity}x
+                          <td className="py-3 px-3 text-center font-bold text-primary whitespace-nowrap">
+                            {item.weight ? formatWeightKg(item.weight) : `${item.quantity}x`}
                           </td>
                           <td className="py-3 px-3">
                             <div className="font-bold text-foreground text-sm flex items-center gap-1.5">
@@ -2156,8 +2291,8 @@ export function ConsumerOrderModal({
 
                             <OrderItemDetails item={item} compact />
                           </td>
-                          <td className="py-3 px-3 text-right font-medium text-muted-foreground">
-                            R$ {fmt(item.price)}
+                          <td className="py-3 px-3 text-right font-medium text-muted-foreground whitespace-nowrap">
+                            R$ {fmt(item.price)}{item.weight ? '/kg' : ''}
                           </td>
                           <td className="py-3 px-3 text-right font-bold text-emerald-600 dark:text-emerald-400">
                             R$ {fmt(item.subtotal)}
@@ -2332,16 +2467,29 @@ export function ConsumerOrderModal({
         </div>
       )}
 
+      {/* Modal 2.75: Weight Input (g / kg) */}
+      <WeightModal
+        open={Boolean(weightModalState)}
+        onClose={() => setWeightModalState(null)}
+        productName={weightModalState?.product.name || ''}
+        pricePerKg={weightModalState?.editingItem?.price ?? weightModalState?.product.price ?? 0}
+        initialWeightKg={weightModalState?.editingItem?.weight}
+        allowCustomize={!weightModalState?.openCustomizeAfter}
+        onConfirm={handleConfirmWeight}
+      />
+
       {/* Modal 3: Item Customization */}
       <ConsumerItemCustomizeModal
         open={customizeOpen}
         onClose={() => {
           setCustomizeOpen(false);
           setPreselectedCustomizeComplements(undefined);
+          setPendingCustomizeWeightKg(undefined);
         }}
         product={selectedProduct}
         itemToEdit={editingItem}
         initialComplements={preselectedCustomizeComplements}
+        initialWeightKg={pendingCustomizeWeightKg}
         onConfirm={handleConfirmCustomization}
       />
 
@@ -2652,7 +2800,7 @@ export function ConsumerOrderModal({
                       />
                       <div>
                         <div className="font-bold text-foreground">
-                          {item.quantity}x {item.name}
+                          {item.weight ? formatWeightKg(item.weight) : `${item.quantity}x`} {item.name}
                         </div>
                         <OrderItemDetails item={item} compact />
                       </div>

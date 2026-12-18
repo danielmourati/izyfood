@@ -12,7 +12,7 @@ export function itemUnitPrice(item: OrderItem): number {
  */
 export function changeUnsentItemQuantity(items: OrderItem[], itemId: string, delta: number): OrderItem[] {
   const target = items.find(i => i.id === itemId);
-  if (!target || target.printed) return items;
+  if (!target || target.printed || (target.weight && target.weight > 0)) return items;
   const quantity = (target.quantity || 0) + delta;
   if (quantity <= 0) return items.filter(i => i.id !== itemId);
   return items.map(i => (i.id === itemId ? { ...i, quantity, subtotal: itemUnitPrice(i) * quantity } : i));
