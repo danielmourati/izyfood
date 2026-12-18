@@ -75,7 +75,7 @@ async function loadAppUser(supaUser: SupabaseUser): Promise<AppUser | null> {
         supabase.from('user_roles').select('role').eq('user_id', supaUser.id),
         supabase
           .from('tenant_members')
-          .select('tenant_id, role, tenants(id, name, slug)')
+          .select('tenant_id, role, email, tenants(id, name, slug)')
           .eq('user_id', supaUser.id)
           .limit(1)
           .maybeSingle(),
@@ -141,7 +141,18 @@ async function loadAppUser(supaUser: SupabaseUser): Promise<AppUser | null> {
       }
 
       const userName = profile?.name || supaUser.user_metadata?.name || supaUser.email?.split('@')[0] || 'Usuário';
-      const userEmail = profile?.email || supaUser.email || '';
+      const emailCandidates = [
+        (memberData as any)?.email,
+        profile?.email,
+        supaUser.user_metadata?.contact_email,
+        supaUser.email,
+      ]
+        .map(v => (typeof v === 'string' ? v.trim() : ''))
+        .filter(Boolean);
+      const userEmail =
+        emailCandidates.find(e => !e.toLowerCase().endsWith('@login.izyfood.internal')) ||
+        emailCandidates[0] ||
+        '';
       const resolvedTenantId = tenantId || 'default';
       const resolvedTenantSlug = tenantSlug || 'default';
       if (resolvedTenantId === 'default' || resolvedTenantSlug === 'default') {
@@ -501,19 +512,56 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     applyingGeneralLogin.current = true;
     try {
       if (fallbackPassword) {
-        const contactEmail = user?.email?.trim().toLowerCase();
+        let contactEmail = user?.email?.trim().toLowerCase() || '';
+        if ((!contactEmail || contactEmail.endsWith('@login.izyfood.internal')) && user?.id) {
+          const [{ data: memRow }, { data: profRow }] = await Promise.all([
+            supabase.from('tenant_members').select('email').eq('user_id', user.id).limit(1).maybeSingle(),
+            supabase.from('profiles').select('email').eq('id', user.id).maybeSingle(),
+          ]);
+          const recovered = [memRow?.email, profRow?.email]
+            .map(v => (typeof v === 'string' ? v.trim().toLowerCase() : ''))
+            .find(e => e && !e.endsWith('@login.izyfood.internal'));
+          if (recovered) contactEmail = recovered;
+        }
         if (!contactEmail) return { success: false, error: 'E-mail do usuário não encontrado.' };
-        let authEmail = contactEmail;
-        const { data: resolved } = await withTimeout<any>(
-          supabase.rpc('resolve_tenant_login', { _slug: cleanTarget, _email: contactEmail }),
-          LOGIN_TIMEOUT_MS,
-        );
-        if (typeof resolved === 'string' && resolved) authEmail = resolved;
-        const res = await withTimeout(
-          supabase.auth.signInWithPassword({ email: authEmail, password: fallbackPassword }),
-          LOGIN_TIMEOUT_MS,
-        );
+
+        const attemptPartnerSignIn = async () => {
+          let authEmail = contactEmail;
+          const { data: resolved } = await withTimeout<any>(
+            supabase.rpc('resolve_tenant_login', { _slug: cleanTarget, _email: contactEmail }),
+            LOGIN_TIMEOUT_MS,
+          );
+          if (typeof resolved === 'string' && resolved) authEmail = resolved;
+          const res = await withTimeout(
+            supabase.auth.signInWithPassword({ email: authEmail, password: fallbackPassword }),
+            LOGIN_TIMEOUT_MS,
+          );
+          return { authEmail, res };
+        };
+
+        let { authEmail, res } = await attemptPartnerSignIn();
         if (res.error || !res.data?.user) {
+          try {
+            const { data: synced } = await withTimeout<any>(
+              (supabase.rpc as any)('sync_my_linked_store_password', { _target_slug: cleanTarget }),
+              LOGIN_TIMEOUT_MS,
+            );
+            if (synced === true) {
+              const retry = await attemptPartnerSignIn();
+              authEmail = retry.authEmail;
+              res = retry.res;
+            }
+          } catch {
+            // RPC may not be applied yet; fall through to friendly error message
+          }
+        }
+        if (res.error || !res.data?.user) {
+          if (authEmail !== contactEmail) {
+            return {
+              success: false,
+              error: 'Senha incorreta na loja parceira. Se este usuário foi sincronizado recentemente, execute a sincronização de senhas no banco ou redefina a senha dele na loja parceira.',
+            };
+          }
           return { success: false, error: formatAuthError(res.error) || 'Senha incorreta.' };
         }
         clearLegacyTenantCaches();
@@ -531,6 +579,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         LOGIN_TIMEOUT_MS,
       );
       if (error) {
+        try {
+          const ctx = (error as any)?.context;
+          const status = typeof ctx?.status === 'number' ? ctx.status : undefined;
+          const body = await ctx?.json?.();
+          if (body?.code === 'NO_PARTNER_ACCOUNT' || ((status === 400 || status === 403) && body?.error)) {
+            return {
+              success: false,
+              code: body.code,
+              error: String(body.error),
+            };
+          }
+        } catch {
+          // Ignore parse failure and fall back to password prompt
+        }
         return {
           success: false,
           needsPassword: true,

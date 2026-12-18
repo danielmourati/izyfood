@@ -1,11 +1,9 @@
-import { createClient } from 'npm:@supabase/supabase-js@2';
-import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
-import { z } from 'npm:zod@3';
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+}
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 import { areStoresLinked } from '../_shared/linked-stores.ts';
-
-const bodySchema = z.object({
-  targetSlug: z.string().trim().min(1).max(80).transform(v => v.toLowerCase()),
-}).strict();
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -28,11 +26,12 @@ Deno.serve(async (req) => {
       return json({ success: false, error: 'Serviço indisponível.' }, 503);
     }
 
-    const parsed = bodySchema.safeParse(await req.json());
-    if (!parsed.success) {
+    const rawBody = await req.json().catch(() => null);
+    const rawSlug = rawBody && typeof rawBody === 'object' ? (rawBody as any).targetSlug : null;
+    const targetSlug = typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
+    if (!targetSlug || targetSlug.length > 80) {
       return json({ success: false, error: 'Loja de destino inválida.' }, 400);
     }
-    const { targetSlug } = parsed.data;
 
     const anonClient = createClient(url, anonKey, {
       global: { headers: { Authorization: authHeader } },
@@ -94,13 +93,33 @@ Deno.serve(async (req) => {
     }
 
     const exactEmail = contactEmail.replace(/[\\%_]/g, v => '\\' + v);
-    const { data: targetMember } = await admin
+    let { data: targetMember } = await admin
       .from('tenant_members')
       .select('user_id, login_email, email')
       .eq('tenant_id', targetTenant.id)
       .ilike('email', exactEmail)
       .limit(1)
       .maybeSingle();
+
+    if (!targetMember?.user_id) {
+      const { data: targetMembers } = await admin
+        .from('tenant_members')
+        .select('user_id, login_email, email')
+        .eq('tenant_id', targetTenant.id);
+      const targetUserIds = (targetMembers || []).map((m: any) => m.user_id).filter(Boolean);
+      if (targetUserIds.length > 0) {
+        const { data: matchedProfile } = await admin
+          .from('profiles')
+          .select('id, email')
+          .in('id', targetUserIds)
+          .ilike('email', exactEmail)
+          .limit(1)
+          .maybeSingle();
+        if (matchedProfile?.id) {
+          targetMember = (targetMembers || []).find((m: any) => m.user_id === matchedProfile.id) || null;
+        }
+      }
+    }
 
     if (!targetMember?.user_id) {
       return json({
@@ -131,10 +150,18 @@ Deno.serve(async (req) => {
     const temp = createClient(url, anonKey, {
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     });
-    const { data: verifyData, error: verifyErr } = await temp.auth.verifyOtp({
+    let { data: verifyData, error: verifyErr } = await temp.auth.verifyOtp({
       token_hash: hashedToken,
       type: 'magiclink',
     });
+    if (verifyErr || !verifyData?.user || !verifyData?.session) {
+      const retry = await temp.auth.verifyOtp({
+        token_hash: hashedToken,
+        type: 'email',
+      });
+      verifyData = retry.data;
+      verifyErr = retry.error;
+    }
     if (verifyErr || !verifyData?.user || !verifyData?.session) {
       return json({ success: false, error: 'Não foi possível iniciar a sessão na loja parceira.' }, 500);
     }

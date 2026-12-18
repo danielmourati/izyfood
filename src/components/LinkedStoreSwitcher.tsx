@@ -212,7 +212,7 @@ export function LinkedStoreSwitcher({
           <DialogHeader>
             <DialogTitle>Trocar para {passwordDialogTarget?.label || 'loja parceira'}</DialogTitle>
             <DialogDescription>
-              Confirme sua senha de acesso para continuar em {passwordDialogTarget?.label || 'outra unidade'}.
+              Confirme sua senha de acesso{user?.email ? ` (${user.email})` : ''} para continuar em {passwordDialogTarget?.label || 'outra unidade'}.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handlePasswordSubmit} className="space-y-3">

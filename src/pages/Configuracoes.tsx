@@ -859,6 +859,24 @@ function UsuariosTab() {
           }
         }
 
+        let syncedPw = 0;
+        let pwRpcAvailable = false;
+        if (created > 0 || alreadyExists > 0) {
+          try {
+            const { data: pwData, error: pwError } = await (supabase.rpc as any)('sync_linked_store_passwords', {
+              _source_tenant_id: sourceTenantId,
+              _target_tenant_id: partnerTenantId,
+              _overwrite_existing: false,
+            });
+            if (!pwError) {
+              pwRpcAvailable = true;
+              syncedPw = Number(pwData) || 0;
+            }
+          } catch {
+            // RPC not applied yet
+          }
+        }
+
         if (failures.length > 0 && created === 0) {
           const message = `Falha ao sincronizar com ${partnerInfo.label}: ${failures[0]}`;
           setSyncFeedback({ type: 'error', message });
@@ -868,13 +886,18 @@ function UsuariosTab() {
             `${created} usuário(s) duplicado(s) para ${partnerInfo.label}`,
             `${alreadyExists} já existente(s)`,
           ];
+          if (syncedPw > 0) parts.push(`${syncedPw} senha(s) sincronizada(s)`);
           if (failures.length > 0) parts.push(`${failures.length} falha(s): ${failures[0]}`);
-          const message = `${parts.join(', ')}. Execute também em ${partnerInfo.label} para sincronizar no sentido inverso.`;
+          const tail = pwRpcAvailable
+            ? ` Execute também em ${partnerInfo.label} para sincronizar no sentido inverso.`
+            : ` Execute a migration de sincronização de senhas (ou redefina a senha / publique switch-linked-store) para acessar com a mesma senha. Execute também em ${partnerInfo.label} para sincronizar no sentido inverso.`;
+          const message = `${parts.join(', ')}.${tail}`;
           setSyncFeedback({ type: failures.length > 0 ? 'error' : 'success', message });
           toast.success(message);
         } else {
-          const message = `Todos os ${alreadyExists} usuário(s) desta loja já existem em ${partnerInfo.label}. Execute também em ${partnerInfo.label} para sincronizar no sentido inverso.`;
-          setSyncFeedback({ type: 'info', message });
+          const pwNote = syncedPw > 0 ? ` ${syncedPw} senha(s) sincronizada(s).` : '';
+          const message = `Todos os ${alreadyExists} usuário(s) desta loja já existem em ${partnerInfo.label}.${pwNote} Execute também em ${partnerInfo.label} para sincronizar no sentido inverso.`;
+          setSyncFeedback({ type: syncedPw > 0 ? 'success' : 'info', message });
           toast.info(message);
         }
         fetchUsers();
@@ -1154,11 +1177,44 @@ function UsuariosTab() {
             setResetting(true);
             try {
               const { data, error } = await supabase.functions.invoke('manage-users', {
-                body: { action: 'reset_password', user_id: resetModal.id, new_password: newPassword },
+                body: {
+                  action: 'reset_password',
+                  user_id: resetModal.id,
+                  new_password: newPassword,
+                  ...(partnerInfo ? { mirror_to_linked_store: true } : {}),
+                },
               });
-              if (error) throw error;
-              if (data?.error) throw new Error(data.error);
-              toast.success(`Senha de ${resetModal.name} redefinida!`);
+              const rMsg = await extractFunctionError(data, error);
+              if (rMsg) throw new Error(rMsg);
+
+              let mirrored = (data as any)?.mirroredToPartner === true;
+              if (partnerInfo && !mirrored) {
+                try {
+                  const sourceTenantId =
+                    user?.tenantId && user.tenantId !== 'default'
+                      ? user.tenantId
+                      : effectiveSlug
+                        ? await resolveTenantIdBySlug(effectiveSlug)
+                        : null;
+                  const partnerTenantId = await resolveTenantIdBySlug(partnerInfo.slug);
+                  if (sourceTenantId && partnerTenantId) {
+                    const { error: pwErr } = await (supabase.rpc as any)('sync_linked_store_passwords', {
+                      _source_tenant_id: sourceTenantId,
+                      _target_tenant_id: partnerTenantId,
+                      _overwrite_existing: true,
+                    });
+                    if (!pwErr) mirrored = true;
+                  }
+                } catch {
+                  // Best-effort fallback if RPC is not deployed yet
+                }
+              }
+
+              toast.success(
+                mirrored && partnerInfo
+                  ? `Senha de ${resetModal.name} redefinida nas duas lojas (${partnerInfo.label})!`
+                  : `Senha de ${resetModal.name} redefinida!`,
+              );
               setResetModal(null);
               setNewPassword('');
             } catch (err: any) {

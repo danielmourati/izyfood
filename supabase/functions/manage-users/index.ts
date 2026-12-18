@@ -335,6 +335,27 @@ Deno.serve(async (req) => {
 
       const sourceToPartner = await syncOneDirection(sourceTenant, partnerTenant)
       const partnerToSource = await syncOneDirection(partnerTenant, sourceTenant)
+
+      // Best-effort password hash & permissions sync (requires migration 20261218223000)
+      let passwordsSynced = 0
+      try {
+        const [{ data: sp1 }, { data: sp2 }] = await Promise.all([
+          adminClient.rpc('sync_linked_store_passwords', {
+            _source_tenant_id: sourceTenant.id,
+            _target_tenant_id: partnerTenant.id,
+            _overwrite_existing: false,
+          }),
+          adminClient.rpc('sync_linked_store_passwords', {
+            _source_tenant_id: partnerTenant.id,
+            _target_tenant_id: sourceTenant.id,
+            _overwrite_existing: false,
+          }),
+        ])
+        passwordsSynced = (Number(sp1) || 0) + (Number(sp2) || 0)
+      } catch {
+        // Ignore if RPC is not yet deployed
+      }
+
       const createdCount = sourceToPartner.created + partnerToSource.created
       const skippedCount = sourceToPartner.skipped + partnerToSource.skipped
       const failedCount = sourceToPartner.failed + partnerToSource.failed
@@ -345,6 +366,7 @@ Deno.serve(async (req) => {
         createdCount,
         skippedCount,
         failedCount,
+        passwordsSynced,
         errors,
         sourceToPartner: sourceToPartner.created,
         partnerToSource: partnerToSource.created,
@@ -412,13 +434,83 @@ Deno.serve(async (req) => {
     }
 
     if (action === 'reset_password') {
-      const { user_id, new_password } = body
+      const { user_id, new_password, mirror_to_linked_store } = body
       if (!user_id || !new_password || new_password.length < 6) {
         return json({ error: 'user_id e nova senha (mínimo 6 caracteres) obrigatórios' }, 400)
       }
       const { error } = await adminClient.auth.admin.updateUserById(user_id, { password: new_password })
       if (error) return json({ error: error.message }, 400)
-      return json({ success: true })
+
+      let mirroredToPartner = false
+      if (mirror_to_linked_store === true) {
+        try {
+          const { data: mem } = await adminClient
+            .from('tenant_members')
+            .select('tenant_id, email, tenants(slug)')
+            .eq('user_id', user_id)
+            .limit(1)
+            .maybeSingle()
+          const rawTenant = mem?.tenants as any
+          const tenantObj = Array.isArray(rawTenant) ? rawTenant[0] : rawTenant
+          const partnerSlug = getLinkedPartnerSlug(tenantObj?.slug)
+          if (partnerSlug) {
+            let contact = String(mem?.email || '').trim().toLowerCase()
+            if (!contact || contact.endsWith('@login.izyfood.internal')) {
+              const { data: prof } = await adminClient
+                .from('profiles')
+                .select('email')
+                .eq('id', user_id)
+                .maybeSingle()
+              contact = String(prof?.email || '').trim().toLowerCase()
+            }
+            if (contact && !contact.endsWith('@login.izyfood.internal')) {
+              const { data: partnerTenant } = await adminClient
+                .from('tenants')
+                .select('id')
+                .ilike('slug', partnerSlug)
+                .eq('active', true)
+                .maybeSingle()
+              if (partnerTenant?.id) {
+                const exactEmail = contact.replace(/[\\%_]/g, v => '\\' + v)
+                let { data: partnerMem } = await adminClient
+                  .from('tenant_members')
+                  .select('user_id')
+                  .eq('tenant_id', partnerTenant.id)
+                  .ilike('email', exactEmail)
+                  .limit(1)
+                  .maybeSingle()
+                if (!partnerMem?.user_id) {
+                  const { data: partnerMembers } = await adminClient
+                    .from('tenant_members')
+                    .select('user_id')
+                    .eq('tenant_id', partnerTenant.id)
+                  const partnerIds = (partnerMembers || []).map((m: any) => m.user_id).filter(Boolean)
+                  if (partnerIds.length > 0) {
+                    const { data: pProf } = await adminClient
+                      .from('profiles')
+                      .select('id')
+                      .in('id', partnerIds)
+                      .ilike('email', exactEmail)
+                      .limit(1)
+                      .maybeSingle()
+                    if (pProf?.id) partnerMem = { user_id: pProf.id }
+                  }
+                }
+                if (partnerMem?.user_id) {
+                  const { error: pErr } = await adminClient.auth.admin.updateUserById(partnerMem.user_id, {
+                    password: new_password,
+                  })
+                  mirroredToPartner = !pErr
+                }
+              }
+            }
+          }
+        } catch {
+          // Best-effort mirror; keep primary password reset successful
+        }
+      }
+
+      return json({ success: true, mirroredToPartner })
     }
 
     if (action === 'delete_tenant') {
