@@ -1602,6 +1602,18 @@ export type Database = {
         Args: { _items: Json; _order_id: string; _removed_ids?: string[] }
         Returns: Json
       }
+      sync_linked_store_passwords: {
+        Args: {
+          _overwrite_existing?: boolean
+          _source_tenant_id: string
+          _target_tenant_id: string
+        }
+        Returns: number
+      }
+      sync_my_linked_store_password: {
+        Args: { _target_slug: string }
+        Returns: boolean
+      }
       takeover_print_host: {
         Args: { _device_id: string; _label?: string; _user_name?: string }
         Returns: boolean
