@@ -639,7 +639,7 @@ export function ConsumerOrderModal({
         quantity: 1,
         subtotal: prod.price,
         addedBy: user?.id,
-        addedByName: user?.name,
+        addedByName: user?.name || user?.email?.split('@')[0] || undefined,
         printed: false,
       };
       updatedItems = [...items, newItem];
@@ -698,6 +698,12 @@ export function ConsumerOrderModal({
 
   const handleRemoveDirect = (prod: Product) => {
     // Só remove unidades novas; as impressas seguem a regra de autorização (lixeira do item).
+    const removedUnprinted = items.filter(i => i.productId === prod.id && !i.printed);
+    if (currentOrder?.id) {
+      removedUnprinted.forEach(item => {
+        if (item.id) allowItemRemoval(String(currentOrder.id), item.id);
+      });
+    }
     const updatedItems = items.filter(i => i.productId !== prod.id || i.printed);
     const updatedTotal = updatedItems.reduce((s, i) => s + i.subtotal, 0);
     const updatedOrder: Order = {
@@ -789,7 +795,7 @@ export function ConsumerOrderModal({
               weight: weightKg,
               quantity: 1,
               subtotal: calculateWeightedItemSubtotal(weightKg, targetEdit.price, targetEdit.selectedComplements),
-              printed: false,
+              printed: Boolean(i.printed),
             }
           : i,
       );
@@ -803,7 +809,7 @@ export function ConsumerOrderModal({
         weight: weightKg,
         subtotal: calculateWeightedPrice(weightKg, prod.price),
         addedBy: user?.id,
-        addedByName: user?.name,
+        addedByName: user?.name || user?.email?.split('@')[0] || undefined,
         printed: false,
       };
       updatedItems = [...items, newItem];
@@ -901,7 +907,7 @@ export function ConsumerOrderModal({
             selectedComplements: payload.selectedComplements,
             notes: formattedNotes,
             subtotal: itemSubtotal,
-            printed: false,
+            printed: Boolean(i.printed),
           };
         }
         return i;
@@ -920,7 +926,7 @@ export function ConsumerOrderModal({
         notes: formattedNotes,
         subtotal: itemSubtotal,
         addedBy: user?.id,
-        addedByName: user?.name,
+        addedByName: user?.name || user?.email?.split('@')[0] || undefined,
         printed: false,
       };
       updatedItems = [...items, newItem];
@@ -985,7 +991,7 @@ export function ConsumerOrderModal({
         notes: notesParts.join(' | '),
         subtotal: itemSubtotal,
         addedBy: user?.id,
-        addedByName: user?.name,
+        addedByName: user?.name || user?.email?.split('@')[0] || undefined,
         printed: false,
       };
       const updatedItems = [...items, newItem];
@@ -1674,6 +1680,11 @@ export function ConsumerOrderModal({
                             : `${item.quantity}x R$ ${fmt(item.price)}`}
                         </div>
                         <OrderItemDetails item={item} compact />
+                        {item.addedByName?.trim() && (
+                          <div className="mt-0.5 text-[10px] text-muted-foreground/80">
+                            Por {item.addedByName.trim()}
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center gap-3">
                         <span className="font-extrabold text-[#3e2b20]">R$ {fmt(item.subtotal)}</span>
@@ -2290,6 +2301,11 @@ export function ConsumerOrderModal({
                             </div>
 
                             <OrderItemDetails item={item} compact />
+                            {item.addedByName?.trim() && (
+                              <div className="mt-0.5 text-[10px] text-muted-foreground/80">
+                                Por {item.addedByName.trim()}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-3 text-right font-medium text-muted-foreground whitespace-nowrap">
                             R$ {fmt(item.price)}{item.weight ? '/kg' : ''}

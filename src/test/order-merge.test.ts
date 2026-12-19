@@ -55,11 +55,31 @@ describe('exclusão de pedidos', () => {
   });
 });
 
-import { allowItemRemoval, consumeItemRemovals } from '@/lib/order-merge';
+import { allowItemRemoval, consumeItemRemovals, filterExplicitlyRemovedItems } from '@/lib/order-merge';
 describe('remoção explícita de itens', () => {
   it('só itens tocados na lixeira são liberados para remoção, uma vez', () => {
     allowItemRemoval('o1', 'i1');
     expect(consumeItemRemovals('o1')).toEqual(['i1']);
     expect(consumeItemRemovals('o1')).toEqual([]);
+  });
+
+  it('filterExplicitlyRemovedItems remove somente os ids excluídos sem alterar os demais', () => {
+    const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+    expect(filterExplicitlyRemovedItems(items, ['b']).map(i => i.id)).toEqual(['a', 'c']);
+    expect(filterExplicitlyRemovedItems(items, []).map(i => i.id)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('captura síncrona de consumeItemRemovals impede que uma gravação anterior roube uma exclusão posterior', () => {
+    // Gravação 1 (adicionar item) consome remoções antes de iniciar async I/O
+    const write1Removed = consumeItemRemovals('o2');
+    expect(write1Removed).toEqual([]);
+
+    // Usuário exclui item enquanto Gravação 1 ainda está em voo
+    allowItemRemoval('o2', 'novo-fantasma');
+
+    // Gravação 2 captura a exclusão que lhe pertence
+    const write2Removed = consumeItemRemovals('o2');
+    expect(write2Removed).toEqual(['novo-fantasma']);
+    expect(consumeItemRemovals('o2')).toEqual([]);
   });
 });

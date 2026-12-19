@@ -16,7 +16,7 @@ import { registerOfflineSw } from '@/lib/offline-sw';
 import { withTimeout } from '@/lib/with-timeout';
 import { SharedRefresh } from '@/lib/shared-refresh';
 import { collectPages, brazilDayBounds, brazilToday } from '@/lib/query-pages';
-import { mergeOrderItems, isTerminalStatus, absorbDuplicateOrderItems, canDeleteOrder, consumeOrderDelete, consumeItemRemovals, allowItemRemoval } from '@/lib/order-merge';
+import { mergeOrderItems, isTerminalStatus, absorbDuplicateOrderItems, canDeleteOrder, consumeOrderDelete, consumeItemRemovals, allowItemRemoval, filterExplicitlyRemovedItems } from '@/lib/order-merge';
 import { logAudit, setOfflineAuditEnqueuer } from '@/lib/audit';
 import { toast } from 'sonner';
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useRef } from 'react';
@@ -2619,6 +2619,16 @@ async function syncOrders(prev: Order[], next: Order[], markPending: (id: string
 
   const toUpsert = [...added, ...updated];
   for (const o of toUpsert) {
+    // Capture synchronously before awaiting queueOrderWrite so an earlier in-flight write
+    // cannot steal explicit removals queued by a subsequent user action.
+    const explicitRemovedIds = consumeItemRemovals(o.id);
+    let removalsRestored = false;
+    const restoreRemovals = () => {
+      if (removalsRestored || explicitRemovedIds.length === 0) return;
+      removalsRestored = true;
+      explicitRemovedIds.forEach(id => allowItemRemoval(o.id, id));
+    };
+
     markPending(o.id);
     if (o.tableNumber) markPending(o.tableNumber);
     try {
@@ -2673,18 +2683,23 @@ async function syncOrders(prev: Order[], next: Order[], markPending: (id: string
           skipped = true;
           return;
         }
+        const removedIds = explicitRemovedIds;
         if (current && Array.isArray((current as any).items) && Array.isArray(orderPayload.items)) {
           const prevOrder = prev.find(p => p.id === o.id);
           orderPayload.items = mergeOrderItems(orderPayload.items, prevOrder?.items as any, (current as any).items);
           orderPayload.items = mergePrintedFlags(orderPayload.items, (current as any).items);
           if (durable) {
             orderPayload.items = overlayPendingOrder({ ...o, items: current.items }, {
-              order: o, base: prevOrder, removedIds: [], revision: '',
+              order: o, base: prevOrder, removedIds, revision: '',
             }).items;
           }
           if (orderPayload.items.length !== (o.items || []).length) {
             orderPayload.total = orderPayload.items.reduce((s: number, i: any) => s + (Number(i.subtotal) || 0), 0);
           }
+        }
+        if (Array.isArray(orderPayload.items) && removedIds.length > 0) {
+          orderPayload.items = filterExplicitlyRemovedItems(orderPayload.items, removedIds);
+          orderPayload.total = orderPayload.items.reduce((s: number, i: any) => s + (Number(i.subtotal) || 0), 0);
         }
         let error: any = null;
         const saveExisting = async () => {
@@ -2702,15 +2717,15 @@ async function syncOrders(prev: Order[], next: Order[], markPending: (id: string
             if (base?.openedBy === o.openedBy) delete meta.opened_by;
             if (base?.openedByName === o.openedByName) delete meta.opened_by_name;
           }
-          const removedIds = consumeItemRemovals(o.id);
+          const itemsToSave = filterExplicitlyRemovedItems(durable ? orderPayload.items : o.items, removedIds);
           const r1 = await supabase.from('orders').update(meta).eq('id', o.id).abortSignal(AbortSignal.timeout(15000));
           let e: any = r1.error;
           if (!e) {
-            const r2 = await supabase.rpc('save_order_items' as any, { _order_id: o.id, _items: (durable ? orderPayload.items.filter((i: OrderItem) => !removedIds.includes(i.id)) : o.items) as any, _removed_ids: removedIds } as any).abortSignal(AbortSignal.timeout(15000));
+            const r2 = await supabase.rpc('save_order_items' as any, { _order_id: o.id, _items: itemsToSave as any, _removed_ids: removedIds } as any).abortSignal(AbortSignal.timeout(15000));
             e = r2.error;
           }
           // Falhou: a remoção pedida pelo usuário continua valendo na próxima tentativa.
-          if (e) removedIds.forEach(id => allowItemRemoval(o.id, id));
+          if (e) restoreRemovals();
           return e;
         };
         if (current && Array.isArray(o.items)) {
@@ -2720,8 +2735,6 @@ async function syncOrders(prev: Order[], next: Order[], markPending: (id: string
           error = (await supabase.from('orders').insert(orderPayload).abortSignal(AbortSignal.timeout(15000))).error;
           if (error && (error as any).code === '23505' && String((error as any).message || '').includes('orders_pkey')) {
             error = await saveExisting();
-          } else if (!error) {
-            consumeItemRemovals(o.id);
           }
         }
         if (error && (error as any).code === '23505' && o.orderType === 'mesa' && o.tableNumber) {
@@ -2735,7 +2748,7 @@ async function syncOrders(prev: Order[], next: Order[], markPending: (id: string
             .neq('id', o.id)
             .maybeSingle();
           if (!existing) throw error;
-          const mergedItems = absorbDuplicateOrderItems((existing as any).items as any[], orderPayload.items as any[]);
+          const mergedItems = absorbDuplicateOrderItems((existing as any).items as any[], filterExplicitlyRemovedItems(orderPayload.items as any[], removedIds));
           const mergedTotal = mergedItems.reduce((s: number, i: any) => s + (Number(i.subtotal) || 0), 0);
           const { error: mergeErr } = await supabase.from('orders')
             .update({ items: mergedItems as any, total: mergedTotal })
@@ -2772,6 +2785,7 @@ async function syncOrders(prev: Order[], next: Order[], markPending: (id: string
       clearPending(o.id);
       if (o.tableNumber) clearPending(o.tableNumber);
     } catch (err) {
+      restoreRemovals();
       console.error('[syncOrders] DB upsert error:', err);
       if (!durable) {
         clearPending(o.id);

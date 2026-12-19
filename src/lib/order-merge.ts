@@ -66,3 +66,9 @@ export function consumeItemRemovals(orderId: string): string[] {
   explicitItemRemovals.delete(orderId);
   return s ? [...s] : [];
 }
+
+/** Remove da lista local os itens explicitamente excluídos pelo usuário. */
+export function filterExplicitlyRemovedItems<T extends ItemLike>(items: T[], removedIds: string[]): T[] {
+  if (!removedIds.length) return items;
+  return items.filter(i => !i?.id || !removedIds.includes(i.id));
+}
