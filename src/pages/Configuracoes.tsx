@@ -34,7 +34,7 @@ import { MeuPerfilTab } from '@/components/MeuPerfilTab';
 import { ImpressoraTab } from '@/components/ImpressoraTab';
 import { PlanoTab } from '@/components/PlanoTab';
 import { AuditLogsTab } from '@/components/AuditLogsTab';
-import { hasTenantMasterPassword, setTenantMasterPassword } from '@/lib/master-password';
+import { getTenantMasterPasswordState, setTenantMasterPassword, setTenantMasterPasswordEnabled } from '@/lib/master-password';
 import { useAttendantPermissions, type AttendantPermissions } from '@/hooks/use-attendant-permissions';
 import { useIsMobile } from '@/hooks/use-mobile';
 
@@ -177,6 +177,8 @@ function GeralTab() {
 
   // Master password management state
   const [hasMasterPwd, setHasMasterPwd] = useState(false);
+  const [masterPwdEnabled, setMasterPwdEnabled] = useState(true);
+  const [togglingMasterPwd, setTogglingMasterPwd] = useState(false);
   const [currentMasterPwd, setCurrentMasterPwd] = useState('');
   const [newMasterPwd, setNewMasterPwd] = useState('');
   const [confirmMasterPwd, setConfirmMasterPwd] = useState('');
@@ -186,7 +188,10 @@ function GeralTab() {
 
   useEffect(() => {
     if (user?.tenantId) {
-      hasTenantMasterPassword(user.tenantId).then(setHasMasterPwd);
+      getTenantMasterPasswordState(user.tenantId).then(state => {
+        setHasMasterPwd(state.configured);
+        setMasterPwdEnabled(state.enabled);
+      });
     }
   }, [user?.tenantId]);
 
@@ -220,11 +225,44 @@ function GeralTab() {
     }
 
     setHasMasterPwd(true);
+    setMasterPwdEnabled(true);
+    setPrintSettings(prev => ({ ...prev, master_password_enabled: true } as any));
     setCurrentMasterPwd('');
     setNewMasterPwd('');
     setConfirmMasterPwd('');
     setMasterPwdSuccess('Senha Mestra configurada com sucesso!');
     toast.success('Senha Mestra de exclusão atualizada!');
+  };
+
+  const handleToggleMasterPassword = async (enable: boolean) => {
+    if (!user?.tenantId) return;
+    setMasterPwdError(null);
+    setMasterPwdSuccess(null);
+
+    if (!enable && !currentMasterPwd.trim()) {
+      setMasterPwdError('Informe a Senha Mestra atual para desativá-la.');
+      return;
+    }
+
+    setTogglingMasterPwd(true);
+    const res = await setTenantMasterPasswordEnabled({
+      tenantId: user.tenantId,
+      enabled: enable,
+      currentMasterPassword: enable ? undefined : currentMasterPwd,
+    });
+    setTogglingMasterPwd(false);
+
+    if (!res.ok) {
+      setMasterPwdError(res.error || 'Erro ao alterar o status da Senha Mestra.');
+      return;
+    }
+
+    setMasterPwdEnabled(enable);
+    setCurrentMasterPwd('');
+    setPrintSettings(prev => ({ ...prev, master_password_enabled: enable } as any));
+    const msg = enable ? 'Uso da Senha Mestra reativado!' : 'Uso da Senha Mestra desativado.';
+    setMasterPwdSuccess(msg);
+    toast.success(msg);
   };
   // printSettings lives in StoreContext — no local duplication needed
 
@@ -322,6 +360,9 @@ function GeralTab() {
             setPrintSettings(prev => ({ ...prev, ...ps }));
             localStorage.setItem(lsKey, JSON.stringify(ps));
             (window as any).__printSettingsCache = ps;
+            const hasHash = typeof ps.master_password_hash === 'string' && Boolean(ps.master_password_hash.trim());
+            setHasMasterPwd(hasHash);
+            setMasterPwdEnabled(hasHash && ps.master_password_enabled !== false);
           }
           if (payload.new.service_fee_percentage != null) {
             const rawFee = payload.new.service_fee_percentage;
@@ -414,11 +455,34 @@ function GeralTab() {
         ? supabase.from('tenants').update({ name: tenantName.trim() }).eq('id', tenantId)
         : Promise.resolve(null);
 
+      // Preserve master_password_* fields stored separately from general settings form
+      const lsKey = `print_settings_${tenantId}`;
+      let mergedPrintSettings: Record<string, unknown> = { ...(printSettings as any) };
+      try {
+        const cachedRaw = localStorage.getItem(lsKey);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw);
+          if (cached && typeof cached === 'object') {
+            if (typeof cached.master_password_hash === 'string' && cached.master_password_hash.trim()) {
+              mergedPrintSettings.master_password_hash = cached.master_password_hash;
+            }
+            if (typeof cached.master_password_enabled === 'boolean') {
+              mergedPrintSettings.master_password_enabled = cached.master_password_enabled;
+            }
+            if (typeof cached.master_password_updated_at === 'string') {
+              mergedPrintSettings.master_password_updated_at = cached.master_password_updated_at;
+            }
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+
       const settingsPayload = {
         tenant_id: tenantId,
         table_count: count,
         service_fee_percentage: validFee,
-        print_settings: printSettings,
+        print_settings: mergedPrintSettings,
       };
 
       const saveSettingsPromise = supabase
@@ -438,8 +502,7 @@ function GeralTab() {
       setSettings(prev => ({ ...prev, tableCount: count, serviceFeePercentage: validFee || undefined }));
       setServiceFee(validFee !== 0 ? String(validFee) : '');
 
-      const lsKey = `print_settings_${tenantId}`;
-      const updatedPs = { ...printSettings, storeName: tenantName.trim() };
+      const updatedPs = { ...mergedPrintSettings, storeName: tenantName.trim() } as typeof printSettings;
       setPrintSettings(updatedPs);
       localStorage.setItem(lsKey, JSON.stringify(updatedPs));
       (window as any).__printSettingsCache = updatedPs;
@@ -586,8 +649,8 @@ function GeralTab() {
               <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
                 <KeyRound className="h-5 w-5 text-primary" /> Senha Mestra de Exclusão e Estorno
               </CardTitle>
-              <Badge variant={hasMasterPwd ? 'default' : 'destructive'}>
-                {hasMasterPwd ? 'Configurada' : 'Não configurada'}
+              <Badge variant={!hasMasterPwd ? 'destructive' : masterPwdEnabled ? 'default' : 'secondary'}>
+                {!hasMasterPwd ? 'Não configurada' : masterPwdEnabled ? 'Ativa' : 'Desativada'}
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground">
@@ -595,6 +658,11 @@ function GeralTab() {
             </p>
           </CardHeader>
           <CardContent className="space-y-4">
+            {hasMasterPwd && !masterPwdEnabled && (
+              <div className="rounded-md border border-border bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+                O uso da Senha Mestra está desativado. Exclusões e estornos continuam sendo registrados na auditoria sem solicitar a senha.
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {hasMasterPwd && (
                 <div className="space-y-1.5">
@@ -625,12 +693,36 @@ function GeralTab() {
             </div>
             {masterPwdError && <p className="text-xs font-semibold text-destructive">{masterPwdError}</p>}
             {masterPwdSuccess && <p className="text-xs font-semibold text-primary">{masterPwdSuccess}</p>}
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {hasMasterPwd && masterPwdEnabled && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void handleToggleMasterPassword(false)}
+                  disabled={togglingMasterPwd || savingMasterPwd}
+                  className="gap-2 border-destructive/40 text-destructive hover:bg-destructive/10"
+                >
+                  {togglingMasterPwd && <Loader2 className="h-4 w-4 animate-spin" />}
+                  Desativar Senha Mestra
+                </Button>
+              )}
+              {hasMasterPwd && !masterPwdEnabled && (
+                <Button
+                  type="button"
+                  variant="default"
+                  onClick={() => void handleToggleMasterPassword(true)}
+                  disabled={togglingMasterPwd || savingMasterPwd}
+                  className="gap-2"
+                >
+                  {togglingMasterPwd && <Loader2 className="h-4 w-4 animate-spin" />}
+                  Reativar Senha Mestra
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
                 onClick={handleSaveMasterPassword}
-                disabled={savingMasterPwd || !newMasterPwd.trim() || !confirmMasterPwd.trim()}
+                disabled={savingMasterPwd || togglingMasterPwd || !newMasterPwd.trim() || !confirmMasterPwd.trim()}
                 className="gap-2 border-primary/40 text-primary hover:bg-primary/10"
               >
                 {savingMasterPwd && <Loader2 className="h-4 w-4 animate-spin" />}

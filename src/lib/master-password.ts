@@ -3,6 +3,7 @@ import { logAudit } from '@/lib/audit';
 import { verifyTenantAdminPassword } from '@/lib/order-permissions';
 
 const LS_MASTER_HASH_PREFIX = 'izy_master_pwd_hash_';
+const LS_MASTER_ENABLED_PREFIX = 'izy_master_pwd_enabled_';
 const LS_PRINT_SETTINGS_PREFIX = 'print_settings_';
 
 /**
@@ -10,6 +11,17 @@ const LS_PRINT_SETTINGS_PREFIX = 'print_settings_';
  * porque a Senha Mestra ainda não foi configurada na loja.
  */
 export const MASTER_PASSWORD_NOT_CONFIGURED_REASON = 'Senha Mestra não configurada';
+
+/**
+ * Motivo gravado na auditoria quando a exclusão acontece sem modal de Senha Mestra,
+ * porque o administrador desativou temporariamente o uso da Senha Mestra na loja.
+ */
+export const MASTER_PASSWORD_DISABLED_REASON = 'Senha Mestra desativada';
+
+export interface TenantMasterPasswordState {
+  configured: boolean;
+  enabled: boolean;
+}
 
 /**
  * Pure deterministic SHA-256 hex digest using Web Crypto API (with fallback).
@@ -58,18 +70,90 @@ function getLocalMasterHash(tenantId: string): string | null {
   return null;
 }
 
-function saveLocalMasterHash(tenantId: string, hash: string) {
+function getLocalMasterEnabled(tenantId: string): boolean {
   try {
-    localStorage.setItem(`${LS_MASTER_HASH_PREFIX}${tenantId}`, hash);
+    const direct = localStorage.getItem(`${LS_MASTER_ENABLED_PREFIX}${tenantId}`);
+    if (direct === 'false') return false;
+    if (direct === 'true') return true;
+
+    const psRaw = localStorage.getItem(`${LS_PRINT_SETTINGS_PREFIX}${tenantId}`);
+    if (psRaw) {
+      const ps = JSON.parse(psRaw);
+      if (typeof ps?.master_password_enabled === 'boolean') {
+        return ps.master_password_enabled;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+function saveLocalMasterState(tenantId: string, hash: string | null, enabled: boolean) {
+  try {
+    if (hash) {
+      localStorage.setItem(`${LS_MASTER_HASH_PREFIX}${tenantId}`, hash);
+    } else {
+      localStorage.removeItem(`${LS_MASTER_HASH_PREFIX}${tenantId}`);
+    }
+    localStorage.setItem(`${LS_MASTER_ENABLED_PREFIX}${tenantId}`, enabled ? 'true' : 'false');
+
     const psKey = `${LS_PRINT_SETTINGS_PREFIX}${tenantId}`;
     const existingRaw = localStorage.getItem(psKey);
     const existing = existingRaw ? JSON.parse(existingRaw) : {};
-    existing.master_password_hash = hash;
+    if (hash) {
+      existing.master_password_hash = hash;
+    } else {
+      delete existing.master_password_hash;
+    }
+    existing.master_password_enabled = enabled;
     existing.master_password_updated_at = new Date().toISOString();
     localStorage.setItem(psKey, JSON.stringify(existing));
   } catch {
     // ignore storage errors
   }
+}
+
+/**
+ * Retrieves whether the tenant has a master password configured and whether it is currently enabled.
+ */
+export async function getTenantMasterPasswordState(tenantId?: string | null): Promise<TenantMasterPasswordState> {
+  if (!tenantId) return { configured: false, enabled: false };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const localHash = getLocalMasterHash(tenantId);
+    return {
+      configured: Boolean(localHash),
+      enabled: Boolean(localHash) && getLocalMasterEnabled(tenantId),
+    };
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('store_settings')
+      .select('print_settings')
+      .eq('tenant_id', tenantId)
+      .limit(1)
+      .maybeSingle();
+
+    if (!error && data?.print_settings && typeof data.print_settings === 'object') {
+      const ps = data.print_settings as Record<string, unknown>;
+      const dbHash = typeof ps.master_password_hash === 'string' ? ps.master_password_hash.trim() : '';
+      const dbEnabled = ps.master_password_enabled !== false;
+      saveLocalMasterState(tenantId, dbHash || null, dbEnabled);
+      return {
+        configured: Boolean(dbHash),
+        enabled: Boolean(dbHash) && dbEnabled,
+      };
+    }
+  } catch {
+    // Fall back to local cache
+  }
+
+  const localHash = getLocalMasterHash(tenantId);
+  return {
+    configured: Boolean(localHash),
+    enabled: Boolean(localHash) && getLocalMasterEnabled(tenantId),
+  };
 }
 
 /**
@@ -93,10 +177,9 @@ export async function getTenantMasterPasswordHash(tenantId?: string | null): Pro
     if (!error && data?.print_settings && typeof data.print_settings === 'object') {
       const ps = data.print_settings as Record<string, unknown>;
       const dbHash = typeof ps.master_password_hash === 'string' ? ps.master_password_hash.trim() : '';
-      if (dbHash) {
-        saveLocalMasterHash(tenantId, dbHash);
-        return dbHash;
-      }
+      const dbEnabled = ps.master_password_enabled !== false;
+      saveLocalMasterState(tenantId, dbHash || null, dbEnabled);
+      return dbHash || null;
     }
   } catch {
     // Fall back to local cache
@@ -106,8 +189,8 @@ export async function getTenantMasterPasswordHash(tenantId?: string | null): Pro
 }
 
 export async function hasTenantMasterPassword(tenantId?: string | null): Promise<boolean> {
-  const hash = await getTenantMasterPasswordHash(tenantId);
-  return Boolean(hash);
+  const state = await getTenantMasterPasswordState(tenantId);
+  return state.enabled;
 }
 
 /**
@@ -186,6 +269,7 @@ export async function setTenantMasterPassword(params: {
           ? { ...(existingRow.print_settings as Record<string, unknown>) }
           : {};
       currentPs.master_password_hash = newHash;
+      currentPs.master_password_enabled = true;
       currentPs.master_password_updated_at = nowIso;
 
       const { error: updErr } = await supabase
@@ -201,6 +285,7 @@ export async function setTenantMasterPassword(params: {
         service_fee_percentage: 0,
         print_settings: {
           master_password_hash: newHash,
+          master_password_enabled: true,
           master_password_updated_at: nowIso,
         } as any,
       });
@@ -211,7 +296,7 @@ export async function setTenantMasterPassword(params: {
     return { ok: false, error: err?.message || 'Não foi possível salvar a Senha Mestra no banco de dados.' };
   }
 
-  saveLocalMasterHash(tenantId, newHash);
+  saveLocalMasterState(tenantId, newHash, true);
 
   await logAudit({
     action: 'master_password_updated',
@@ -220,6 +305,107 @@ export async function setTenantMasterPassword(params: {
     details: {
       atualizado_em: nowIso,
       ja_possuia_senha_mestra: Boolean(existingHash),
+    },
+  });
+
+  return { ok: true };
+}
+
+/**
+ * Enables or disables the requirement for the tenant's Master Password on deletions/refunds.
+ * Disabling requires the current Master Password to prevent unauthorized bypass.
+ */
+export async function setTenantMasterPasswordEnabled(params: {
+  tenantId: string;
+  enabled: boolean;
+  currentMasterPassword?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const { tenantId, enabled, currentMasterPassword } = params;
+
+  if (!tenantId) {
+    return { ok: false, error: 'Estabelecimento não identificado.' };
+  }
+
+  const existingHash = await getTenantMasterPasswordHash(tenantId);
+  if (!existingHash) {
+    return { ok: false, error: 'Nenhuma Senha Mestra configurada nesta loja.' };
+  }
+
+  if (!enabled) {
+    const cleanCurrent = (currentMasterPassword || '').trim();
+    if (!cleanCurrent) {
+      return { ok: false, error: 'Informe a Senha Mestra atual para desativá-la.' };
+    }
+    const currentHash = await hashMasterPassword(tenantId, cleanCurrent);
+    if (currentHash !== existingHash) {
+      await logAudit({
+        action: 'master_password_failed',
+        entityType: 'security',
+        entityId: tenantId,
+        details: {
+          alvo: 'settings',
+          motivo_falha: 'Senha Mestra incorreta ao desativar',
+        },
+      });
+      return { ok: false, error: 'A Senha Mestra atual informada está incorreta.' };
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+
+  try {
+    const { data: existingRow } = await supabase
+      .from('store_settings')
+      .select('id, print_settings')
+      .eq('tenant_id', tenantId)
+      .limit(1)
+      .maybeSingle();
+
+    if (existingRow) {
+      const currentPs =
+        existingRow.print_settings && typeof existingRow.print_settings === 'object'
+          ? { ...(existingRow.print_settings as Record<string, unknown>) }
+          : {};
+      currentPs.master_password_hash = existingHash;
+      currentPs.master_password_enabled = enabled;
+      currentPs.master_password_updated_at = nowIso;
+
+      const { error: updErr } = await supabase
+        .from('store_settings')
+        .update({ print_settings: currentPs as any })
+        .eq('id', existingRow.id);
+
+      if (updErr) throw updErr;
+    } else {
+      const { error: insErr } = await supabase.from('store_settings').insert({
+        tenant_id: tenantId,
+        table_count: 20,
+        service_fee_percentage: 0,
+        print_settings: {
+          master_password_hash: existingHash,
+          master_password_enabled: enabled,
+          master_password_updated_at: nowIso,
+        } as any,
+      });
+      if (insErr) throw insErr;
+    }
+  } catch (err: any) {
+    console.error('[master-password] erro ao atualizar status no banco:', err);
+    return {
+      ok: false,
+      error: err?.message || 'Não foi possível atualizar o status da Senha Mestra no banco de dados.',
+    };
+  }
+
+  saveLocalMasterState(tenantId, existingHash, enabled);
+
+  await logAudit({
+    action: enabled ? 'master_password_enabled' : 'master_password_disabled',
+    entityType: 'settings',
+    entityId: tenantId,
+    details: {
+      atualizado_em: nowIso,
+      ativo: enabled,
     },
   });
 

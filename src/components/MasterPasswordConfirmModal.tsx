@@ -13,8 +13,9 @@ import { Label } from '@/components/ui/label';
 import { LockKeyhole, Loader2, Eye, EyeOff } from 'lucide-react';
 import {
   verifyTenantMasterPassword,
-  hasTenantMasterPassword,
+  getTenantMasterPasswordState,
   MASTER_PASSWORD_NOT_CONFIGURED_REASON,
+  MASTER_PASSWORD_DISABLED_REASON,
 } from '@/lib/master-password';
 import { withTimeout } from '@/lib/with-timeout';
 import { useAuth } from '@/contexts/AuthContext';
@@ -58,7 +59,7 @@ export function MasterPasswordConfirmModal({
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
-  const [configured, setConfigured] = useState<boolean | null>(null);
+  const [checkState, setCheckState] = useState<'loading' | 'prompt' | 'bypass_unsent' | 'bypass_unconfigured' | 'bypass_disabled'>('loading');
   const autoAuthorizedRef = useRef(false);
   const onAuthorizedRef = useRef(onAuthorized);
   const onCloseRef = useRef(onClose);
@@ -79,26 +80,29 @@ export function MasterPasswordConfirmModal({
     setError('');
     setShowPassword(false);
     setChecking(false);
-    setConfigured(null);
+    setCheckState('loading');
 
     if (!authorizationRequired) {
-      setConfigured(false);
+      setCheckState('bypass_unsent');
       return;
     }
 
     if (!user?.tenantId) {
-      setConfigured(true);
+      setCheckState('prompt');
       return;
     }
 
     let cancelled = false;
-    withTimeout(hasTenantMasterPassword(user.tenantId), MASTER_PASSWORD_CHECK_MS)
-      .then(value => {
-        if (!cancelled) setConfigured(value);
+    withTimeout(getTenantMasterPasswordState(user.tenantId), MASTER_PASSWORD_CHECK_MS)
+      .then(state => {
+        if (cancelled) return;
+        if (!state.configured) setCheckState('bypass_unconfigured');
+        else if (!state.enabled) setCheckState('bypass_disabled');
+        else setCheckState('prompt');
       })
       .catch(() => {
         // Sem resposta, mantém a proteção: o modal é exibido normalmente.
-        if (!cancelled) setConfigured(true);
+        if (!cancelled) setCheckState('prompt');
       });
 
     return () => {
@@ -106,21 +110,31 @@ export function MasterPasswordConfirmModal({
     };
   }, [open, user?.tenantId, authorizationRequired]);
 
-  // Senha Mestra ainda não configurada: não mostra modal, a exclusão segue direto.
+  // Senha Mestra desativada, não configurada ou item não enviado: não mostra modal, segue direto com auditoria.
   useEffect(() => {
-    if (!open || configured !== false || autoAuthorizedRef.current) return;
+    const isBypass =
+      checkState === 'bypass_unsent' ||
+      checkState === 'bypass_unconfigured' ||
+      checkState === 'bypass_disabled';
+    if (!open || !isBypass || autoAuthorizedRef.current) return;
     autoAuthorizedRef.current = true;
+    const reason =
+      checkState === 'bypass_unsent'
+        ? UNSENT_DELETION_REASON
+        : checkState === 'bypass_disabled'
+          ? MASTER_PASSWORD_DISABLED_REASON
+          : MASTER_PASSWORD_NOT_CONFIGURED_REASON;
     void (async () => {
       try {
         await onAuthorizedRef.current({
-          reason: authorizationRequired ? MASTER_PASSWORD_NOT_CONFIGURED_REASON : UNSENT_DELETION_REASON,
+          reason,
           authorizedByPassword: false,
         });
       } finally {
         onCloseRef.current();
       }
     })();
-  }, [open, configured, authorizationRequired]);
+  }, [open, checkState]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -168,9 +182,9 @@ export function MasterPasswordConfirmModal({
     }
   };
 
-  // Enquanto não se sabe se a Senha Mestra existe, nada é exibido. Quando ela não existe,
+  // Enquanto não se sabe se a Senha Mestra está ativa, nada é exibido. Em bypass,
   // o efeito acima autoriza a exclusão direto, sem mostrar o modal.
-  if (configured !== true) return null;
+  if (checkState !== 'prompt') return null;
 
   return (
     <Dialog

@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+  getTenantMasterPasswordState,
   hashMasterPassword,
+  hasTenantMasterPassword,
   setTenantMasterPassword,
+  setTenantMasterPasswordEnabled,
   verifyTenantMasterPassword,
 } from '@/lib/master-password';
 import * as orderPermissions from '@/lib/order-permissions';
@@ -116,5 +119,79 @@ describe('Master Password (Senha Mestra de Exclusão)', () => {
       entityId: 'order-1',
     });
     expect(okRes.ok).toBe(true);
+  });
+
+  it('requires current Master Password to disable, logs audit events, and allows re-enabling', async () => {
+    vi.spyOn(orderPermissions, 'verifyTenantAdminPassword').mockResolvedValue({ ok: false });
+    const auditSpy = vi.spyOn(auditModule, 'logAudit').mockResolvedValue();
+
+    const saveRes = await setTenantMasterPassword({
+      tenantId,
+      newPassword: 'Mestra@2026',
+    });
+    expect(saveRes.ok).toBe(true);
+    expect(await hasTenantMasterPassword(tenantId)).toBe(true);
+
+    // Reject empty current password
+    const emptyRes = await setTenantMasterPasswordEnabled({
+      tenantId,
+      enabled: false,
+      currentMasterPassword: '',
+    });
+    expect(emptyRes.ok).toBe(false);
+
+    // Reject wrong current password and log failure
+    const wrongRes = await setTenantMasterPasswordEnabled({
+      tenantId,
+      enabled: false,
+      currentMasterPassword: 'WrongPassword',
+    });
+    expect(wrongRes.ok).toBe(false);
+    expect(auditSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'master_password_failed',
+        entityType: 'security',
+        entityId: tenantId,
+      }),
+    );
+
+    // Disable with correct current password
+    const disableRes = await setTenantMasterPasswordEnabled({
+      tenantId,
+      enabled: false,
+      currentMasterPassword: 'Mestra@2026',
+    });
+    expect(disableRes.ok).toBe(true);
+    expect(await getTenantMasterPasswordState(tenantId)).toEqual({
+      configured: true,
+      enabled: false,
+    });
+    expect(await hasTenantMasterPassword(tenantId)).toBe(false);
+    expect(auditSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'master_password_disabled',
+        entityType: 'settings',
+        entityId: tenantId,
+      }),
+    );
+
+    // Re-enable master password usage
+    const enableRes = await setTenantMasterPasswordEnabled({
+      tenantId,
+      enabled: true,
+    });
+    expect(enableRes.ok).toBe(true);
+    expect(await getTenantMasterPasswordState(tenantId)).toEqual({
+      configured: true,
+      enabled: true,
+    });
+    expect(await hasTenantMasterPassword(tenantId)).toBe(true);
+    expect(auditSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'master_password_enabled',
+        entityType: 'settings',
+        entityId: tenantId,
+      }),
+    );
   });
 });
