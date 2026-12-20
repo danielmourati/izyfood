@@ -5,6 +5,49 @@ import type { Product } from '@/types';
 
 export type VoucherStatus = 'emitida' | 'consumida' | 'cancelada';
 
+export type VoucherExchangeReason = 'produto_esgotado' | 'desistencia' | 'outro';
+
+export const VOUCHER_EXCHANGE_REASONS: { key: VoucherExchangeReason; label: string }[] = [
+  { key: 'produto_esgotado', label: 'Produto esgotado / Não tem mais' },
+  { key: 'desistencia', label: 'Desistência do cliente' },
+  { key: 'outro', label: 'Outro motivo' },
+];
+
+export function computeVoucherExchangeDiff(originalUnitPrice: number, newUnitPrice: number): number {
+  return Math.round((Number(newUnitPrice || 0) - Number(originalUnitPrice || 0)) * 100) / 100;
+}
+
+export function buildReplacementVoucher(params: {
+  originalVoucher: ConsumptionVoucher;
+  newProduct: Product;
+  issuedBy?: string | null;
+  issuedByName?: string | null;
+  issuedAt?: string;
+  replacementCode?: string;
+}): ConsumptionVoucher {
+  const { originalVoucher, newProduct } = params;
+  return {
+    id: crypto.randomUUID(),
+    tenantId: originalVoucher.tenantId,
+    batchId: originalVoucher.batchId,
+    orderId: originalVoucher.orderId,
+    saleId: originalVoucher.saleId,
+    productId: newProduct.id,
+    productName: newProduct.name,
+    unitPrice: Number(newProduct.price),
+    code: params.replacementCode || `F-${generateShortBatchPrefix(4)}-01`,
+    sequenceNumber: 1,
+    batchItemTotal: 1,
+    status: 'emitida',
+    issuedBy: params.issuedBy ?? originalVoucher.issuedBy ?? null,
+    issuedByName: params.issuedByName ?? originalVoucher.issuedByName ?? null,
+    issuedAt: params.issuedAt || new Date().toISOString(),
+    redeemedAt: null,
+    reprintCount: 0,
+    expiresAt: originalVoucher.expiresAt ?? null,
+  };
+}
+
 export interface ConsumptionVoucher {
   id: string;
   tenantId: string;
@@ -273,4 +316,148 @@ export async function incrementVouchersReprint(tenantId: string, vouchers: Consu
       console.warn('[vouchers] erro ao atualizar reprint_count:', err);
     }
   }
+}
+
+function isMissingVoucherTableError(error: any): boolean {
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find the table')
+  );
+}
+
+function voucherToDbRow(v: ConsumptionVoucher, tenantId: string) {
+  return {
+    id: v.id,
+    tenant_id: tenantId,
+    batch_id: v.batchId,
+    order_id: v.orderId,
+    sale_id: v.saleId,
+    product_id: v.productId,
+    product_name: v.productName,
+    unit_price: v.unitPrice,
+    code: v.code,
+    sequence_number: v.sequenceNumber,
+    batch_item_total: v.batchItemTotal,
+    status: v.status,
+    issued_by: v.issuedBy ?? null,
+    issued_by_name: v.issuedByName ?? null,
+    issued_at: v.issuedAt,
+    redeemed_at: v.redeemedAt ?? null,
+    reprint_count: v.reprintCount,
+    expires_at: v.expiresAt ?? null,
+  };
+}
+
+export async function exchangeVoucher(params: {
+  tenantId: string;
+  originalVoucher: ConsumptionVoucher;
+  newProduct: Product;
+  issuedBy?: string | null;
+  issuedByName?: string | null;
+}): Promise<{ ok: boolean; newVoucher?: ConsumptionVoucher; persistedInDb: boolean; error?: string }> {
+  const { tenantId, originalVoucher, newProduct, issuedBy, issuedByName } = params;
+  if (!tenantId) {
+    return { ok: false, persistedInDb: false, error: 'Loja não identificada.' };
+  }
+  if (originalVoucher.status !== 'emitida') {
+    return { ok: false, persistedInDb: false, error: 'Apenas fichas com status Emitida podem ser trocadas.' };
+  }
+
+  let newVoucher = buildReplacementVoucher({
+    originalVoucher,
+    newProduct,
+    issuedBy,
+    issuedByName,
+  });
+
+  let persistedInDb = true;
+
+  try {
+    const { data: updatedRows, error: updErr } = await (supabase.from('consumption_vouchers' as any) as any)
+      .update({ status: 'cancelada', redeemed_at: null })
+      .eq('tenant_id', tenantId)
+      .eq('id', originalVoucher.id)
+      .eq('status', 'emitida')
+      .select('id');
+
+    if (updErr) {
+      if (isMissingVoucherTableError(updErr)) {
+        persistedInDb = false;
+      } else {
+        return { ok: false, persistedInDb: false, error: updErr.message || 'Erro ao cancelar ficha original.' };
+      }
+    } else if (Array.isArray(updatedRows) && updatedRows.length === 0) {
+      return { ok: false, persistedInDb: true, error: 'Esta ficha já foi consumida ou cancelada.' };
+    } else {
+      let { error: insErr } = await (supabase.from('consumption_vouchers' as any) as any)
+        .insert(voucherToDbRow(newVoucher, tenantId));
+
+      if (insErr && String(insErr.code || '') === '23505') {
+        newVoucher = buildReplacementVoucher({
+          originalVoucher,
+          newProduct,
+          issuedBy,
+          issuedByName,
+        });
+        const retry = await (supabase.from('consumption_vouchers' as any) as any)
+          .insert(voucherToDbRow(newVoucher, tenantId));
+        insErr = retry.error;
+      }
+
+      if (insErr) {
+        // Roll back cancellation so the original voucher remains valid
+        await (supabase.from('consumption_vouchers' as any) as any)
+          .update({ status: 'emitida' })
+          .eq('tenant_id', tenantId)
+          .eq('id', originalVoucher.id);
+        return { ok: false, persistedInDb: true, error: insErr.message || 'Erro ao emitir nova ficha.' };
+      }
+    }
+  } catch (err: any) {
+    console.warn('[vouchers] erro ao trocar ficha no banco:', err);
+    persistedInDb = false;
+  }
+
+  const cached = readLocalVoucherCache(tenantId).map(v =>
+    v.id === originalVoucher.id ? { ...v, status: 'cancelada' as VoucherStatus, redeemedAt: null } : v,
+  );
+  writeLocalVoucherCache(tenantId, [newVoucher, ...cached]);
+
+  // Best-effort stock adjustment when replacing with a different product
+  if (originalVoucher.productId !== newProduct.id) {
+    try {
+      if (originalVoucher.productId) {
+        const { data: oldProd } = await supabase
+          .from('products')
+          .select('stock, control_stock')
+          .eq('id', originalVoucher.productId)
+          .maybeSingle();
+        if (oldProd && oldProd.control_stock !== false) {
+          await supabase
+            .from('products')
+            .update({ stock: Number(oldProd.stock) + 1 })
+            .eq('id', originalVoucher.productId);
+        }
+      }
+      const { data: nextProd } = await supabase
+        .from('products')
+        .select('stock, control_stock')
+        .eq('id', newProduct.id)
+        .maybeSingle();
+      if (nextProd && nextProd.control_stock !== false) {
+        await supabase
+          .from('products')
+          .update({ stock: Math.max(0, Number(nextProd.stock) - 1) })
+          .eq('id', newProduct.id);
+      }
+    } catch (err) {
+      console.warn('[vouchers] erro ao ajustar estoque na troca:', err);
+    }
+  }
+
+  return { ok: true, newVoucher, persistedInDb };
 }

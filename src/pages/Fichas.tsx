@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Ticket, Search, Plus, Minus, Trash2, Printer, CheckCircle2, RefreshCw, Scissors, ShoppingBag, History, X, ChevronUp } from 'lucide-react';
+import { Ticket, Search, Plus, Minus, Trash2, Printer, CheckCircle2, RefreshCw, Scissors, ShoppingBag, History, X, ChevronUp, ArrowLeftRight } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/contexts/StoreContext';
@@ -8,6 +8,7 @@ import { usePrinter, NO_PRINT_HOST_MESSAGE, PRINT_QUEUED_MESSAGE } from '@/hooks
 import { supabase } from '@/integrations/supabase/client';
 import { CheckoutModal } from '@/components/CheckoutModal';
 import { MasterPasswordConfirmModal } from '@/components/MasterPasswordConfirmModal';
+import { VoucherExchangeModal, type VoucherExchangeConfirmPayload } from '@/components/VoucherExchangeModal';
 import { hasTenantMasterPassword } from '@/lib/master-password';
 import { logAudit } from '@/lib/audit';
 import { fmt } from '@/lib/utils';
@@ -24,6 +25,8 @@ import {
   type ConsumptionVoucher,
   type VoucherCartItem,
   type VoucherStatus,
+  computeVoucherExchangeDiff,
+  exchangeVoucher,
   expandCartToVouchers,
   fetchVouchersHistory,
   incrementVouchersReprint,
@@ -66,6 +69,13 @@ export default function Fichas() {
   const [statusFilter, setStatusFilter] = useState<'all' | VoucherStatus>('all');
   const [reprintTarget, setReprintTarget] = useState<ConsumptionVoucher[] | null>(null);
   const [reprintRequirePassword, setReprintRequirePassword] = useState(false);
+  const [exchangeVoucherTarget, setExchangeVoucherTarget] = useState<ConsumptionVoucher | null>(null);
+  const [pendingExchange, setPendingExchange] = useState<{
+    voucher: ConsumptionVoucher;
+    payload: VoucherExchangeConfirmPayload;
+  } | null>(null);
+  const [exchangeRequirePassword, setExchangeRequirePassword] = useState(false);
+  const [exchanging, setExchanging] = useState(false);
 
   const loadHistory = useCallback(async () => {
     if (!user?.tenantId) return;
@@ -352,6 +362,159 @@ export default function Fichas() {
     void loadHistory();
   };
 
+  const executeExchange = async (
+    voucher: ConsumptionVoucher,
+    payload: VoucherExchangeConfirmPayload,
+    authInfo: { reason: string; authorizedByPassword: boolean },
+  ) => {
+    if (!user?.tenantId) return;
+    setExchanging(true);
+    try {
+      const res = await exchangeVoucher({
+        tenantId: user.tenantId,
+        originalVoucher: voucher,
+        newProduct: payload.newProduct,
+        issuedBy: user.id,
+        issuedByName: user.name,
+      });
+      if (!res.ok || !res.newVoucher) {
+        toast.error(res.error || 'Não foi possível realizar a troca da ficha.');
+        return;
+      }
+
+      const diff = computeVoucherExchangeDiff(voucher.unitPrice, Number(payload.newProduct.price));
+      let financialNote = 'sem_diferenca';
+
+      if (diff > 0 && payload.recordFinancialAdjustment) {
+        try {
+          const { error: saleErr } = await supabase.from('sales').insert({
+            id: crypto.randomUUID(),
+            tenant_id: user.tenantId,
+            order_id: null,
+            total: diff,
+            payment_method: payload.paymentMethod,
+            date: new Date().toISOString(),
+            items: [
+              {
+                id: crypto.randomUUID(),
+                productId: payload.newProduct.id,
+                name: `Diferença troca (${voucher.code}: ${voucher.productName} → ${payload.newProduct.name})`,
+                price: diff,
+                quantity: 1,
+                subtotal: diff,
+              },
+            ],
+          } as any);
+          if (saleErr) {
+            toast.warning(`Troca concluída, mas falhou ao registrar diferença de R$ ${fmt(diff)} nas vendas.`);
+            financialNote = 'erro_venda_diferenca';
+          } else {
+            financialNote = `venda_diferenca_${payload.paymentMethod}`;
+          }
+        } catch {
+          toast.warning(`Troca concluída, mas falhou ao registrar diferença de R$ ${fmt(diff)} nas vendas.`);
+          financialNote = 'erro_venda_diferenca';
+        }
+      } else if (diff < 0 && payload.recordFinancialAdjustment) {
+        try {
+          const { data: openReg } = await supabase
+            .from('cash_registers')
+            .select('id')
+            .eq('tenant_id', user.tenantId)
+            .eq('status', 'aberto')
+            .order('opened_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (openReg?.id) {
+            const { error: movErr } = await supabase.from('cash_movements').insert({
+              tenant_id: user.tenantId,
+              cash_register_id: openReg.id,
+              type: 'saida',
+              amount: Math.abs(diff),
+              description: `Troca ficha ${voucher.code} → ${res.newVoucher.code} (${voucher.productName} → ${payload.newProduct.name})`,
+            } as any);
+            if (movErr) {
+              toast.warning(`Troca concluída, mas falhou ao registrar saída de R$ ${fmt(Math.abs(diff))} no caixa.`);
+              financialNote = 'erro_saida_caixa';
+            } else {
+              financialNote = 'saida_caixa';
+            }
+          } else {
+            toast.warning(`Troca concluída, mas não há caixa aberto para registrar a devolução de R$ ${fmt(Math.abs(diff))}.`);
+            financialNote = 'caixa_fechado';
+          }
+        } catch {
+          toast.warning(`Troca concluída, mas falhou ao registrar saída de R$ ${fmt(Math.abs(diff))} no caixa.`);
+          financialNote = 'erro_saida_caixa';
+        }
+      }
+
+      if (payload.printNewVoucher) {
+        try {
+          const receipt = voucherToReceiptData(res.newVoucher, {
+            isReprint: false,
+            tenantSlug: effectiveSlug,
+            storeName: user?.tenantName,
+          });
+          const printRes = await printVouchers([receipt]);
+          if (printRes?.queued) {
+            toast.success(printRes.hostOnline === false ? NO_PRINT_HOST_MESSAGE : PRINT_QUEUED_MESSAGE);
+          } else if (printRes?.ok === false) {
+            toast.warning(`Troca realizada, mas a impressão da nova ficha falhou: ${printRes.reason || 'verifique a impressora'}.`);
+          }
+        } catch (err: any) {
+          toast.warning(`Troca realizada, mas falhou ao imprimir nova ficha: ${err?.message || 'erro de impressora'}`);
+        }
+      }
+
+      void logAudit({
+        userId: user.id,
+        userName: user.name,
+        action: 'exchange_voucher',
+        entityType: 'consumption_voucher',
+        entityId: voucher.id,
+        details: {
+          ficha_anterior: voucher.code,
+          produto_anterior: voucher.productName,
+          valor_anterior: voucher.unitPrice,
+          nova_ficha: res.newVoucher.code,
+          novo_produto: payload.newProduct.name,
+          novo_valor: Number(payload.newProduct.price),
+          diferenca: diff,
+          motivo: authInfo.reason || payload.reasonText,
+          motivo_chave: payload.reasonKey,
+          forma_pagamento_diferenca: diff > 0 ? payload.paymentMethod : null,
+          movimentacao_financeira: financialNote,
+          autorizado_por_senha_mestra: authInfo.authorizedByPassword,
+        },
+      });
+
+      toast.success(`Ficha ${voucher.code} cancelada e trocada por ${res.newVoucher.code} (${payload.newProduct.name})!`);
+      void loadHistory();
+    } finally {
+      setExchanging(false);
+    }
+  };
+
+  const handleExchangeModalConfirm = async (payload: VoucherExchangeConfirmPayload) => {
+    if (!user?.tenantId || !exchangeVoucherTarget) return;
+    const voucher = exchangeVoucherTarget;
+    setExchangeVoucherTarget(null);
+
+    const hasMaster = await hasTenantMasterPassword(user.tenantId);
+    if (hasMaster && !isAdmin) {
+      setExchangeRequirePassword(true);
+      setPendingExchange({ voucher, payload });
+      return;
+    }
+
+    setExchangeRequirePassword(false);
+    await executeExchange(voucher, payload, {
+      reason: payload.reasonText,
+      authorizedByPassword: false,
+    });
+  };
+
   const filteredHistory = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
     return history.filter(v => {
@@ -372,13 +535,17 @@ export default function Fichas() {
       list.push(v);
       map.set(v.batchId, list);
     }
-    return [...map.entries()].map(([batchId, vouchers]) => ({
-      batchId,
-      vouchers,
-      issuedAt: vouchers[0].issuedAt,
-      issuedByName: vouchers[0].issuedByName || 'Caixa',
-      totalValue: vouchers.reduce((s, v) => s + v.unitPrice, 0),
-    }));
+    return [...map.entries()].map(([batchId, vouchers]) => {
+      const activeVouchers = vouchers.filter(v => v.status !== 'cancelada');
+      return {
+        batchId,
+        vouchers,
+        activeVouchers,
+        issuedAt: vouchers[0].issuedAt,
+        issuedByName: vouchers[0].issuedByName || 'Caixa',
+        totalValue: activeVouchers.reduce((s, v) => s + v.unitPrice, 0),
+      };
+    });
   }, [filteredHistory]);
 
   const renderCartContent = (surface: 'desktop' | 'mobile') => {
@@ -732,10 +899,11 @@ export default function Fichas() {
                       size="sm"
                       variant="outline"
                       className="h-8 gap-1.5 text-xs"
-                      onClick={() => void requestReprint(batch.vouchers)}
+                      disabled={batch.activeVouchers.length === 0}
+                      onClick={() => void requestReprint(batch.activeVouchers)}
                     >
                       <Printer className="h-3.5 w-3.5" />
-                      Reimprimir lote ({batch.vouchers.length})
+                      Reimprimir lote ({batch.activeVouchers.length})
                     </Button>
                   </CardHeader>
                   <CardContent className="p-0 divide-y">
@@ -770,15 +938,26 @@ export default function Fichas() {
                               <Printer className="h-3 w-3" /> Reimprimir
                             </Button>
                             {v.status === 'emitida' && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="secondary"
-                                className="h-7 px-2 text-xs gap-1"
-                                onClick={() => void handleRedeemVoucher(v)}
-                              >
-                                <CheckCircle2 className="h-3 w-3" /> Dar baixa
-                              </Button>
+                              <>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2 text-xs gap-1"
+                                  onClick={() => setExchangeVoucherTarget(v)}
+                                >
+                                  <ArrowLeftRight className="h-3 w-3" /> Trocar
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="secondary"
+                                  className="h-7 px-2 text-xs gap-1"
+                                  onClick={() => void handleRedeemVoucher(v)}
+                                >
+                                  <CheckCircle2 className="h-3 w-3" /> Dar baixa
+                                </Button>
+                              </>
                             )}
                           </div>
                         </div>
@@ -858,6 +1037,42 @@ export default function Fichas() {
         suppressDefaultBillPrint={true}
         beforeCompleteSale={handleBeforeCompleteSale}
         onComplete={handleCheckoutComplete}
+      />
+
+      <VoucherExchangeModal
+        open={!!exchangeVoucherTarget}
+        voucher={exchangeVoucherTarget}
+        products={products}
+        categories={categories}
+        submitting={exchanging}
+        onClose={() => setExchangeVoucherTarget(null)}
+        onConfirm={(payload) => void handleExchangeModalConfirm(payload)}
+      />
+
+      <MasterPasswordConfirmModal
+        open={!!pendingExchange}
+        onClose={() => setPendingExchange(null)}
+        title="Confirmar Troca de Ficha"
+        description="A ficha original será cancelada e uma nova ficha será emitida com o produto substituto."
+        summaryText={
+          pendingExchange
+            ? `${pendingExchange.voucher.code} (${pendingExchange.voucher.productName}) → ${pendingExchange.payload.newProduct.name} · ${pendingExchange.payload.reasonText}`
+            : undefined
+        }
+        target="order"
+        entityId={pendingExchange?.voucher.id}
+        confirmButtonLabel="Confirmar Troca"
+        requireReason={false}
+        authorizationRequired={exchangeRequirePassword}
+        onAuthorized={async (authInfo) => {
+          const target = pendingExchange;
+          setPendingExchange(null);
+          if (!target) return;
+          await executeExchange(target.voucher, target.payload, {
+            reason: authInfo.reason || target.payload.reasonText,
+            authorizedByPassword: authInfo.authorizedByPassword,
+          });
+        }}
       />
 
       <MasterPasswordConfirmModal

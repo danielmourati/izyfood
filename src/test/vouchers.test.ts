@@ -6,6 +6,8 @@ import {
   usesMinimalPiauaiVoucherLayout,
 } from '@/lib/voucher-feature';
 import {
+  buildReplacementVoucher,
+  computeVoucherExchangeDiff,
   expandCartToVouchers,
   sortCategoriesForVouchers,
   voucherToReceiptData,
@@ -240,5 +242,61 @@ describe('ESC/POS voucher batch encoding, per-voucher paper cuts & HTML preview'
       expect(footerLine?.double).toBe(false);
       expect(PIAUAI_VOUCHER_LOSS_DISCLAIMER).toContain('não se responsabiliza');
     }
+  });
+});
+
+describe('Voucher item exchange helpers', () => {
+  it('computes exchange price differences accurately (same, upgrade, downgrade, cents)', () => {
+    expect(computeVoucherExchangeDiff(16, 16)).toBe(0);
+    expect(computeVoucherExchangeDiff(16, 20)).toBe(4);
+    expect(computeVoucherExchangeDiff(22, 16)).toBe(-6);
+    expect(computeVoucherExchangeDiff(19.9, 24.55)).toBe(4.65);
+  });
+
+  it('builds a fresh replacement voucher preserving batch/order/sale links and printing as non-reprint', () => {
+    const original = expandCartToVouchers({
+      tenantId: 'tenant-piauai',
+      batchId: 'batch-1',
+      orderId: 'order-1',
+      saleId: 'sale-1',
+      batchCode: 'MAUK',
+      issuedBy: 'u-1',
+      issuedByName: 'Adriano',
+      issuedAt: '2026-12-20T19:07:27Z',
+      items: [{ product: makeProduct('p-old', 'Caipifruta', 16), quantity: 1 }],
+    })[0];
+
+    const replacement = buildReplacementVoucher({
+      originalVoucher: original,
+      newProduct: makeProduct('p-new', 'Caipirinha Limão', 18),
+      issuedBy: 'u-2',
+      issuedByName: 'Carlos',
+      issuedAt: '2026-12-20T19:20:00Z',
+      replacementCode: 'F-TRK9-01',
+    });
+
+    expect(replacement.id).not.toBe(original.id);
+    expect(replacement.code).toBe('F-TRK9-01');
+    expect(replacement.tenantId).toBe('tenant-piauai');
+    expect(replacement.batchId).toBe('batch-1');
+    expect(replacement.orderId).toBe('order-1');
+    expect(replacement.saleId).toBe('sale-1');
+    expect(replacement.productId).toBe('p-new');
+    expect(replacement.productName).toBe('Caipirinha Limão');
+    expect(replacement.unitPrice).toBe(18);
+    expect(replacement.status).toBe('emitida');
+    expect(replacement.sequenceNumber).toBe(1);
+    expect(replacement.batchItemTotal).toBe(1);
+    expect(replacement.reprintCount).toBe(0);
+    expect(replacement.issuedByName).toBe('Carlos');
+
+    const receipt = voucherToReceiptData(replacement, {
+      isReprint: false,
+      tenantSlug: 'piauai',
+      storeName: 'PiaUai',
+    });
+    expect(receipt.isReprint).toBe(false);
+    expect(receipt.minimalLayout).toBe(true);
+    expect(receipt.productName).toBe('Caipirinha Limão');
   });
 });
