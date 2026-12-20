@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Ticket, Search, Plus, Minus, Trash2, Printer, CheckCircle2, RefreshCw, Scissors, ShoppingBag, History, X, ChevronUp, ArrowLeftRight } from 'lucide-react';
+import { Ticket, Search, Plus, Minus, Trash2, Printer, CheckCircle2, RefreshCw, Scissors, ShoppingBag, History, X, ChevronUp, ArrowLeftRight, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/contexts/StoreContext';
@@ -20,6 +20,14 @@ import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import type { Order, OrderItem, Product } from '@/types';
 import {
   type ConsumptionVoucher,
@@ -31,6 +39,7 @@ import {
   fetchVouchersHistory,
   incrementVouchersReprint,
   insertVouchersBatch,
+  redeemVouchersBatch,
   sortCategoriesForVouchers,
   updateVoucherStatus,
   voucherToReceiptData,
@@ -76,6 +85,11 @@ export default function Fichas() {
   } | null>(null);
   const [exchangeRequirePassword, setExchangeRequirePassword] = useState(false);
   const [exchanging, setExchanging] = useState(false);
+  const [redeemBatchTarget, setRedeemBatchTarget] = useState<{
+    batchId: string;
+    vouchers: ConsumptionVoucher[];
+  } | null>(null);
+  const [redeemingBatch, setRedeemingBatch] = useState(false);
 
   const loadHistory = useCallback(async () => {
     if (!user?.tenantId) return;
@@ -362,6 +376,37 @@ export default function Fichas() {
     void loadHistory();
   };
 
+  const handleConfirmRedeemBatch = async () => {
+    if (!user?.tenantId || !redeemBatchTarget || redeemBatchTarget.vouchers.length === 0 || redeemingBatch) {
+      return;
+    }
+    const target = redeemBatchTarget;
+    setRedeemingBatch(true);
+    try {
+      const { updatedCount } = await redeemVouchersBatch(
+        user.tenantId,
+        target.vouchers.map(v => v.id),
+      );
+      void logAudit({
+        userId: user.id,
+        userName: user.name,
+        action: 'redeem_vouchers_batch',
+        entityType: 'consumption_voucher',
+        entityId: target.batchId,
+        details: {
+          quantidade: updatedCount,
+          codigos: target.vouchers.map(v => v.code),
+          produtos: target.vouchers.map(v => v.productName),
+        },
+      });
+      toast.success(`${updatedCount} ficha(s) baixada(s) como consumida(s)!`);
+      setRedeemBatchTarget(null);
+      void loadHistory();
+    } finally {
+      setRedeemingBatch(false);
+    }
+  };
+
   const executeExchange = async (
     voucher: ConsumptionVoucher,
     payload: VoucherExchangeConfirmPayload,
@@ -537,10 +582,12 @@ export default function Fichas() {
     }
     return [...map.entries()].map(([batchId, vouchers]) => {
       const activeVouchers = vouchers.filter(v => v.status !== 'cancelada');
+      const emittedVouchers = vouchers.filter(v => v.status === 'emitida');
       return {
         batchId,
         vouchers,
         activeVouchers,
+        emittedVouchers,
         issuedAt: vouchers[0].issuedAt,
         issuedByName: vouchers[0].issuedByName || 'Caixa',
         totalValue: activeVouchers.reduce((s, v) => s + v.unitPrice, 0),
@@ -894,17 +941,31 @@ export default function Fichas() {
                         {new Date(batch.issuedAt).toLocaleString('pt-BR')} · Operador: {batch.issuedByName}
                       </div>
                     </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-8 gap-1.5 text-xs"
-                      disabled={batch.activeVouchers.length === 0}
-                      onClick={() => void requestReprint(batch.activeVouchers)}
-                    >
-                      <Printer className="h-3.5 w-3.5" />
-                      Reimprimir lote ({batch.activeVouchers.length})
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 gap-1.5 text-xs"
+                        disabled={batch.activeVouchers.length === 0}
+                        onClick={() => void requestReprint(batch.activeVouchers)}
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        Reimprimir lote ({batch.activeVouchers.length})
+                      </Button>
+                      {batch.emittedVouchers.length > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="h-8 gap-1.5 text-xs"
+                          onClick={() => setRedeemBatchTarget({ batchId: batch.batchId, vouchers: batch.emittedVouchers })}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Dar baixa em lote ({batch.emittedVouchers.length})
+                        </Button>
+                      )}
+                    </div>
                   </CardHeader>
                   <CardContent className="p-0 divide-y">
                     {batch.vouchers.map(v => {
@@ -1038,6 +1099,57 @@ export default function Fichas() {
         beforeCompleteSale={handleBeforeCompleteSale}
         onComplete={handleCheckoutComplete}
       />
+
+      <Dialog
+        open={!!redeemBatchTarget}
+        onOpenChange={(next) => {
+          if (!next && !redeemingBatch) setRedeemBatchTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <CheckCircle2 className="h-4 w-4 text-primary" />
+              Dar baixa em lote
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Confirmar baixa de todas as {redeemBatchTarget?.vouchers.length || 0} ficha(s) emitida(s) deste lote como consumidas?
+            </DialogDescription>
+          </DialogHeader>
+          {redeemBatchTarget && (
+            <div className="max-h-48 overflow-y-auto rounded-md border divide-y text-xs">
+              {redeemBatchTarget.vouchers.map(v => (
+                <div key={v.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0 truncate">
+                    <span className="font-mono font-bold text-primary mr-2">{v.code}</span>
+                    <span className="font-medium text-foreground">{v.productName}</span>
+                  </div>
+                  <span className="font-bold tabular-nums shrink-0">R$ {fmt(v.unitPrice)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setRedeemBatchTarget(null)}
+              disabled={redeemingBatch}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void handleConfirmRedeemBatch()}
+              disabled={redeemingBatch}
+              className="gap-1.5 font-bold"
+            >
+              {redeemingBatch && <Loader2 className="h-4 w-4 animate-spin" />}
+              Dar baixa ({redeemBatchTarget?.vouchers.length || 0})
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <VoucherExchangeModal
         open={!!exchangeVoucherTarget}

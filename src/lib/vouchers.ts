@@ -299,6 +299,42 @@ export async function updateVoucherStatus(
   }
 }
 
+export async function redeemVouchersBatch(
+  tenantId: string,
+  voucherIds: string[],
+): Promise<{ updatedCount: number }> {
+  const uniqueIds = Array.from(new Set(voucherIds.filter(Boolean)));
+  if (!tenantId || uniqueIds.length === 0) return { updatedCount: 0 };
+
+  const idSet = new Set(uniqueIds);
+  const redeemedAt = new Date().toISOString();
+  const cached = readLocalVoucherCache(tenantId).map(v =>
+    idSet.has(v.id) && v.status === 'emitida'
+      ? { ...v, status: 'consumida' as VoucherStatus, redeemedAt }
+      : v,
+  );
+  writeLocalVoucherCache(tenantId, cached);
+
+  try {
+    const { data, error } = await (supabase.from('consumption_vouchers' as any) as any)
+      .update({ status: 'consumida', redeemed_at: redeemedAt })
+      .eq('tenant_id', tenantId)
+      .in('id', uniqueIds)
+      .eq('status', 'emitida')
+      .select('id');
+    if (error) {
+      console.warn('[vouchers] erro ao dar baixa em lote:', error);
+      return { updatedCount: uniqueIds.length };
+    }
+    if (Array.isArray(data)) {
+      return { updatedCount: data.length };
+    }
+  } catch (err) {
+    console.warn('[vouchers] erro ao dar baixa em lote:', err);
+  }
+  return { updatedCount: uniqueIds.length };
+}
+
 export async function incrementVouchersReprint(tenantId: string, vouchers: ConsumptionVoucher[]): Promise<void> {
   if (!tenantId || vouchers.length === 0) return;
   const idSet = new Set(vouchers.map(v => v.id));
