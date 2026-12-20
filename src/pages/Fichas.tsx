@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Ticket, Search, Plus, Minus, Trash2, Printer, CheckCircle2, RefreshCw, Scissors, ShoppingBag, History, X, ChevronUp, ArrowLeftRight, Loader2 } from 'lucide-react';
+import { Ticket, Search, Plus, Minus, Trash2, Printer, CheckCircle2, RefreshCw, Scissors, ShoppingBag, History, X, ChevronUp, ArrowLeftRight, Loader2, Calendar } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/contexts/StoreContext';
@@ -20,6 +20,7 @@ import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import {
   Dialog,
   DialogContent,
@@ -32,13 +33,18 @@ import type { Order, OrderItem, Product } from '@/types';
 import {
   type ConsumptionVoucher,
   type VoucherCartItem,
+  type VoucherDatePreset,
   type VoucherStatus,
+  VOUCHER_DATE_PRESETS,
   computeVoucherExchangeDiff,
   exchangeVoucher,
   expandCartToVouchers,
   fetchVouchersHistory,
+  getVoucherDateRange,
+  groupFinalizedBatchesByMonth,
   incrementVouchersReprint,
   insertVouchersBatch,
+  isVoucherInDateRange,
   redeemVouchersBatch,
   sortCategoriesForVouchers,
   updateVoucherStatus,
@@ -76,6 +82,9 @@ export default function Fichas() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | VoucherStatus>('all');
+  const [datePreset, setDatePreset] = useState<VoucherDatePreset>('all');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
   const [reprintTarget, setReprintTarget] = useState<ConsumptionVoucher[] | null>(null);
   const [reprintRequirePassword, setReprintRequirePassword] = useState(false);
   const [exchangeVoucherTarget, setExchangeVoucherTarget] = useState<ConsumptionVoucher | null>(null);
@@ -91,16 +100,25 @@ export default function Fichas() {
   } | null>(null);
   const [redeemingBatch, setRedeemingBatch] = useState(false);
 
+  const dateRange = useMemo(
+    () => getVoucherDateRange(datePreset, { customFrom, customTo }),
+    [datePreset, customFrom, customTo],
+  );
+
   const loadHistory = useCallback(async () => {
     if (!user?.tenantId) return;
     setLoadingHistory(true);
     try {
-      const rows = await fetchVouchersHistory(user.tenantId, 300);
+      const rows = await fetchVouchersHistory(user.tenantId, {
+        limit: datePreset === 'all' ? 300 : 1000,
+        from: dateRange.from,
+        to: dateRange.to,
+      });
       setHistory(rows);
     } finally {
       setLoadingHistory(false);
     }
-  }, [user?.tenantId]);
+  }, [user?.tenantId, datePreset, dateRange.from, dateRange.to]);
 
   useEffect(() => {
     void loadHistory();
@@ -311,15 +329,16 @@ export default function Fichas() {
   };
 
   const requestReprint = async (targets: ConsumptionVoucher[]) => {
-    if (!user?.tenantId || targets.length === 0) return;
+    const eligible = targets.filter(v => v.status === 'emitida');
+    if (!user?.tenantId || eligible.length === 0) return;
     const hasMaster = await hasTenantMasterPassword(user.tenantId);
     if (hasMaster && !isAdmin) {
       setReprintRequirePassword(true);
-      setReprintTarget(targets);
+      setReprintTarget(eligible);
       return;
     }
     setReprintRequirePassword(false);
-    setReprintTarget(targets);
+    setReprintTarget(eligible);
   };
 
   const executeReprint = async (payload: { reason: string; authorizedByPassword: boolean }) => {
@@ -564,6 +583,7 @@ export default function Fichas() {
     const q = historySearch.trim().toLowerCase();
     return history.filter(v => {
       if (statusFilter !== 'all' && v.status !== statusFilter) return false;
+      if (!isVoucherInDateRange(v.issuedAt, dateRange)) return false;
       if (!q) return true;
       return (
         v.code.toLowerCase().includes(q) ||
@@ -571,7 +591,7 @@ export default function Fichas() {
         (v.issuedByName || '').toLowerCase().includes(q)
       );
     });
-  }, [history, historySearch, statusFilter]);
+  }, [history, historySearch, statusFilter, dateRange]);
 
   const groupedBatches = useMemo(() => {
     const map = new Map<string, ConsumptionVoucher[]>();
@@ -594,6 +614,19 @@ export default function Fichas() {
       };
     });
   }, [filteredHistory]);
+
+  const openBatches = useMemo(
+    () => groupedBatches.filter(b => b.emittedVouchers.length > 0),
+    [groupedBatches],
+  );
+  const finalizedBatches = useMemo(
+    () => groupedBatches.filter(b => b.emittedVouchers.length === 0),
+    [groupedBatches],
+  );
+  const finalizedByMonth = useMemo(
+    () => groupFinalizedBatchesByMonth(finalizedBatches),
+    [finalizedBatches],
+  );
 
   const renderCartContent = (surface: 'desktop' | 'mobile') => {
     const switchId = `voucher-print-summary-${surface}`;
@@ -922,6 +955,41 @@ export default function Fichas() {
             </Button>
           </div>
 
+          <div className="flex flex-wrap gap-1.5 items-center">
+            <Calendar className="h-3.5 w-3.5 text-muted-foreground mr-0.5 shrink-0" />
+            {VOUCHER_DATE_PRESETS.map(p => (
+              <Button
+                key={p.key}
+                type="button"
+                size="sm"
+                variant={datePreset === p.key ? 'default' : 'outline'}
+                onClick={() => setDatePreset(p.key)}
+                className="h-7 text-xs px-2.5"
+              >
+                {p.label}
+              </Button>
+            ))}
+            {datePreset === 'custom' && (
+              <div className="flex flex-wrap items-center gap-1.5 ml-1">
+                <Input
+                  type="date"
+                  value={customFrom}
+                  onChange={(e) => setCustomFrom(e.target.value)}
+                  className="h-7 text-xs w-36"
+                  aria-label="Data inicial"
+                />
+                <span className="text-xs text-muted-foreground">até</span>
+                <Input
+                  type="date"
+                  value={customTo}
+                  onChange={(e) => setCustomTo(e.target.value)}
+                  className="h-7 text-xs w-36"
+                  aria-label="Data final"
+                />
+              </div>
+            )}
+          </div>
+
           {groupedBatches.length === 0 ? (
             <Card>
               <CardContent className="py-10 text-center text-sm text-muted-foreground">
@@ -929,104 +997,188 @@ export default function Fichas() {
               </CardContent>
             </Card>
           ) : (
-            <div className="space-y-3">
-              {groupedBatches.map(batch => (
-                <Card key={batch.batchId}>
-                  <CardHeader className="py-3 px-4 flex flex-row flex-wrap items-center justify-between gap-2 border-b bg-muted/30">
-                    <div className="text-xs space-y-0.5">
-                      <div className="font-semibold text-sm">
-                        Lote · {batch.vouchers.length} ficha{batch.vouchers.length > 1 ? 's' : ''} · R$ {fmt(batch.totalValue)}
-                      </div>
-                      <div className="text-muted-foreground">
-                        {new Date(batch.issuedAt).toLocaleString('pt-BR')} · Operador: {batch.issuedByName}
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-8 gap-1.5 text-xs"
-                        disabled={batch.activeVouchers.length === 0}
-                        onClick={() => void requestReprint(batch.activeVouchers)}
-                      >
-                        <Printer className="h-3.5 w-3.5" />
-                        Reimprimir lote ({batch.activeVouchers.length})
-                      </Button>
-                      {batch.emittedVouchers.length > 0 && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          className="h-8 gap-1.5 text-xs"
-                          onClick={() => setRedeemBatchTarget({ batchId: batch.batchId, vouchers: batch.emittedVouchers })}
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Dar baixa em lote ({batch.emittedVouchers.length})
-                        </Button>
-                      )}
-                    </div>
-                  </CardHeader>
-                  <CardContent className="p-0 divide-y">
-                    {batch.vouchers.map(v => {
-                      const badge = STATUS_BADGE[v.status] || STATUS_BADGE.emitida;
-                      return (
-                        <div key={v.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono font-bold text-primary">{v.code}</span>
-                              <span className="font-semibold text-sm text-foreground">{v.productName}</span>
-                              <Badge variant="outline" className="text-[10px]">
-                                Ficha {String(v.sequenceNumber).padStart(2, '0')}/{String(v.batchItemTotal).padStart(2, '0')}
-                              </Badge>
-                              <Badge variant={badge.variant} className="text-[10px]">{badge.label}</Badge>
-                              {v.reprintCount > 0 && (
-                                <Badge variant="secondary" className="text-[10px]">
-                                  Reimpressa {v.reprintCount}x
-                                </Badge>
-                              )}
-                            </div>
+            <div className="space-y-4">
+              {openBatches.length > 0 && (
+                <div className="space-y-3">
+                  {openBatches.map(batch => (
+                    <Card key={batch.batchId}>
+                      <CardHeader className="py-3 px-4 flex flex-row flex-wrap items-center justify-between gap-2 border-b bg-muted/30">
+                        <div className="text-xs space-y-0.5">
+                          <div className="font-semibold text-sm">
+                            Lote · {batch.vouchers.length} ficha{batch.vouchers.length > 1 ? 's' : ''} · R$ {fmt(batch.totalValue)}
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="font-bold tabular-nums">R$ {fmt(v.unitPrice)}</span>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="h-7 px-2 text-xs gap-1"
-                              onClick={() => void requestReprint([v])}
-                            >
-                              <Printer className="h-3 w-3" /> Reimprimir
-                            </Button>
-                            {v.status === 'emitida' && (
-                              <>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 px-2 text-xs gap-1"
-                                  onClick={() => setExchangeVoucherTarget(v)}
-                                >
-                                  <ArrowLeftRight className="h-3 w-3" /> Trocar
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="secondary"
-                                  className="h-7 px-2 text-xs gap-1"
-                                  onClick={() => void handleRedeemVoucher(v)}
-                                >
-                                  <CheckCircle2 className="h-3 w-3" /> Dar baixa
-                                </Button>
-                              </>
-                            )}
+                          <div className="text-muted-foreground">
+                            {new Date(batch.issuedAt).toLocaleString('pt-BR')} · Operador: {batch.issuedByName}
                           </div>
                         </div>
-                      );
-                    })}
-                  </CardContent>
-                </Card>
-              ))}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 gap-1.5 text-xs"
+                            onClick={() => void requestReprint(batch.emittedVouchers)}
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            Reimprimir lote ({batch.emittedVouchers.length})
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            className="h-8 gap-1.5 text-xs"
+                            onClick={() => setRedeemBatchTarget({ batchId: batch.batchId, vouchers: batch.emittedVouchers })}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Dar baixa em lote ({batch.emittedVouchers.length})
+                          </Button>
+                        </div>
+                      </CardHeader>
+                      <CardContent className="p-0 divide-y">
+                        {batch.vouchers.map(v => {
+                          const badge = STATUS_BADGE[v.status] || STATUS_BADGE.emitida;
+                          return (
+                            <div key={v.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono font-bold text-primary">{v.code}</span>
+                                  <span className="font-semibold text-sm text-foreground">{v.productName}</span>
+                                  <Badge variant="outline" className="text-[10px]">
+                                    Ficha {String(v.sequenceNumber).padStart(2, '0')}/{String(v.batchItemTotal).padStart(2, '0')}
+                                  </Badge>
+                                  <Badge variant={badge.variant} className="text-[10px]">{badge.label}</Badge>
+                                  {v.reprintCount > 0 && (
+                                    <Badge variant="secondary" className="text-[10px]">
+                                      Reimpressa {v.reprintCount}x
+                                    </Badge>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-bold tabular-nums">R$ {fmt(v.unitPrice)}</span>
+                                {v.status === 'emitida' && (
+                                  <>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 px-2 text-xs gap-1"
+                                      onClick={() => void requestReprint([v])}
+                                    >
+                                      <Printer className="h-3 w-3" /> Reimprimir
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 px-2 text-xs gap-1"
+                                      onClick={() => setExchangeVoucherTarget(v)}
+                                    >
+                                      <ArrowLeftRight className="h-3 w-3" /> Trocar
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="secondary"
+                                      className="h-7 px-2 text-xs gap-1"
+                                      onClick={() => void handleRedeemVoucher(v)}
+                                    >
+                                      <CheckCircle2 className="h-3 w-3" /> Dar baixa
+                                    </Button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+              )}
+
+              {finalizedByMonth.length > 0 && (
+                <div className="space-y-4">
+                  <div className="flex items-center gap-2 pt-2 border-t">
+                    <h3 className="text-sm font-bold text-foreground">
+                      Lotes finalizados ({finalizedBatches.length})
+                    </h3>
+                  </div>
+
+                  {finalizedByMonth.map(monthGroup => {
+                    const monthTotal = monthGroup.batches.reduce((s, b) => s + b.totalValue, 0);
+                    return (
+                      <div key={monthGroup.monthKey} className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+                          <span className="font-bold text-sm text-foreground flex items-center gap-1.5">
+                            <Calendar className="h-3.5 w-3.5 text-muted-foreground" />
+                            {monthGroup.monthLabel}
+                          </span>
+                          <span className="text-muted-foreground font-medium tabular-nums">
+                            {monthGroup.batches.length} lote{monthGroup.batches.length > 1 ? 's' : ''} · R$ {fmt(monthTotal)}
+                          </span>
+                        </div>
+
+                        <Accordion type="multiple" className="space-y-2">
+                          {monthGroup.batches.map(batch => {
+                            const allCanceled = batch.activeVouchers.length === 0;
+                            return (
+                              <AccordionItem
+                                key={batch.batchId}
+                                value={batch.batchId}
+                                className="rounded-lg border bg-card overflow-hidden"
+                              >
+                                <AccordionTrigger className="px-4 py-3 hover:no-underline hover:bg-muted/30 text-left">
+                                  <div className="text-xs space-y-0.5 pr-3">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="font-semibold text-sm text-foreground">
+                                        Lote · {batch.vouchers.length} ficha{batch.vouchers.length > 1 ? 's' : ''} · R$ {fmt(batch.totalValue)}
+                                      </span>
+                                      <Badge variant={allCanceled ? 'destructive' : 'secondary'} className="text-[10px]">
+                                        {allCanceled ? 'Cancelado' : 'Baixado'}
+                                      </Badge>
+                                    </div>
+                                    <div className="text-muted-foreground font-normal">
+                                      {new Date(batch.issuedAt).toLocaleString('pt-BR')} · Operador: {batch.issuedByName}
+                                    </div>
+                                  </div>
+                                </AccordionTrigger>
+                                <AccordionContent className="pb-0 border-t">
+                                  <div className="divide-y">
+                                    {batch.vouchers.map(v => {
+                                      const badge = STATUS_BADGE[v.status] || STATUS_BADGE.emitida;
+                                      return (
+                                        <div key={v.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                          <div className="min-w-0 flex-1">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                              <span className="font-mono font-bold text-primary">{v.code}</span>
+                                              <span className="font-semibold text-sm text-foreground">{v.productName}</span>
+                                              <Badge variant="outline" className="text-[10px]">
+                                                Ficha {String(v.sequenceNumber).padStart(2, '0')}/{String(v.batchItemTotal).padStart(2, '0')}
+                                              </Badge>
+                                              <Badge variant={badge.variant} className="text-[10px]">{badge.label}</Badge>
+                                              {v.reprintCount > 0 && (
+                                                <Badge variant="secondary" className="text-[10px]">
+                                                  Reimpressa {v.reprintCount}x
+                                                </Badge>
+                                              )}
+                                            </div>
+                                          </div>
+                                          <span className="font-bold tabular-nums shrink-0">R$ {fmt(v.unitPrice)}</span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </AccordionContent>
+                              </AccordionItem>
+                            );
+                          })}
+                        </Accordion>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </TabsContent>

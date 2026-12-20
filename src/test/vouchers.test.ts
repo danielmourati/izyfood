@@ -9,6 +9,9 @@ import {
   buildReplacementVoucher,
   computeVoucherExchangeDiff,
   expandCartToVouchers,
+  getVoucherDateRange,
+  groupFinalizedBatchesByMonth,
+  isVoucherInDateRange,
   sortCategoriesForVouchers,
   voucherToReceiptData,
 } from '@/lib/vouchers';
@@ -298,5 +301,73 @@ describe('Voucher item exchange helpers', () => {
     expect(receipt.isReprint).toBe(false);
     expect(receipt.minimalLayout).toBe(true);
     expect(receipt.productName).toBe('Caipirinha Limão');
+  });
+});
+
+describe('Voucher date filters & month grouping', () => {
+  // Sunday, Dec 20, 2026 15:00 BRT
+  const ref = new Date('2026-12-20T15:00:00-03:00');
+
+  it('computes accurate Sao Paulo date ranges for presets and custom periods', () => {
+    expect(getVoucherDateRange('all', { referenceDate: ref })).toEqual({});
+
+    expect(getVoucherDateRange('today', { referenceDate: ref })).toEqual({
+      from: new Date('2026-12-20T00:00:00-03:00').toISOString(),
+      to: new Date('2026-12-20T23:59:59.999-03:00').toISOString(),
+    });
+
+    expect(getVoucherDateRange('yesterday', { referenceDate: ref })).toEqual({
+      from: new Date('2026-12-19T00:00:00-03:00').toISOString(),
+      to: new Date('2026-12-19T23:59:59.999-03:00').toISOString(),
+    });
+
+    expect(getVoucherDateRange('this_week', { referenceDate: ref })).toEqual({
+      from: new Date('2026-12-14T00:00:00-03:00').toISOString(),
+      to: new Date('2026-12-20T23:59:59.999-03:00').toISOString(),
+    });
+
+    expect(getVoucherDateRange('last_week', { referenceDate: ref })).toEqual({
+      from: new Date('2026-12-07T00:00:00-03:00').toISOString(),
+      to: new Date('2026-12-13T23:59:59.999-03:00').toISOString(),
+    });
+
+    expect(getVoucherDateRange('this_month', { referenceDate: ref })).toEqual({
+      from: new Date('2026-12-01T00:00:00-03:00').toISOString(),
+      to: new Date('2026-12-20T23:59:59.999-03:00').toISOString(),
+    });
+
+    expect(getVoucherDateRange('last_month', { referenceDate: ref })).toEqual({
+      from: new Date('2026-11-01T00:00:00-03:00').toISOString(),
+      to: new Date('2026-11-30T23:59:59.999-03:00').toISOString(),
+    });
+
+    expect(
+      getVoucherDateRange('custom', { customFrom: '2026-12-05', customTo: '2026-12-10' }),
+    ).toEqual({
+      from: new Date('2026-12-05T00:00:00-03:00').toISOString(),
+      to: new Date('2026-12-10T23:59:59.999-03:00').toISOString(),
+    });
+  });
+
+  it('filters timestamps cleanly against range boundaries', () => {
+    const range = getVoucherDateRange('today', { referenceDate: ref });
+    expect(isVoucherInDateRange('2026-12-20T23:30:00-03:00', range)).toBe(true);
+    expect(isVoucherInDateRange('2026-12-19T23:59:59-03:00', range)).toBe(false);
+    expect(isVoucherInDateRange('invalid-date', range)).toBe(false);
+    expect(isVoucherInDateRange('2026-01-01T00:00:00Z', {})).toBe(true);
+  });
+
+  it('groups finalized batches by month descending using pt-BR labels', () => {
+    const grouped = groupFinalizedBatchesByMonth([
+      { id: 'b1', issuedAt: '2026-11-15T18:00:00-03:00' },
+      { id: 'b2', issuedAt: '2026-12-20T22:00:00-03:00' },
+      { id: 'b3', issuedAt: '2026-12-01T01:00:00-03:00' },
+    ]);
+
+    expect(grouped.map(g => g.monthKey)).toEqual(['2026-12', '2026-11']);
+    expect(grouped[0].monthLabel).toBe('Dezembro de 2026');
+    expect(grouped[0].batches.map(b => b.id)).toEqual(['b2', 'b3']);
+    expect(grouped[1].monthLabel).toBe('Novembro de 2026');
+    expect(grouped[1].batches.map(b => b.id)).toEqual(['b1']);
   });
 });

@@ -7,6 +7,149 @@ export type VoucherStatus = 'emitida' | 'consumida' | 'cancelada';
 
 export type VoucherExchangeReason = 'produto_esgotado' | 'desistencia' | 'outro';
 
+export type VoucherDatePreset =
+  | 'all'
+  | 'today'
+  | 'yesterday'
+  | 'this_week'
+  | 'last_week'
+  | 'this_month'
+  | 'last_month'
+  | 'custom';
+
+export const VOUCHER_DATE_PRESETS: { key: VoucherDatePreset; label: string }[] = [
+  { key: 'all', label: 'Todas as datas' },
+  { key: 'today', label: 'Hoje' },
+  { key: 'yesterday', label: 'Ontem' },
+  { key: 'this_week', label: 'Esta semana' },
+  { key: 'last_week', label: 'Semana passada' },
+  { key: 'this_month', label: 'Este mês' },
+  { key: 'last_month', label: 'Mês passado' },
+  { key: 'custom', label: 'Período' },
+];
+
+function formatDateInSaoPaulo(date: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function addCalendarDays(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const utc = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  utc.setUTCDate(utc.getUTCDate() + deltaDays);
+  return utc.toISOString().slice(0, 10);
+}
+
+function dayOfWeekForYmd(ymd: string): number {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).getUTCDay();
+}
+
+function dayBoundsSaoPaulo(fromDay?: string, toDay?: string): { from?: string; to?: string } {
+  const out: { from?: string; to?: string } = {};
+  if (fromDay && /^\d{4}-\d{2}-\d{2}$/.test(fromDay)) {
+    out.from = new Date(`${fromDay}T00:00:00-03:00`).toISOString();
+  }
+  if (toDay && /^\d{4}-\d{2}-\d{2}$/.test(toDay)) {
+    out.to = new Date(`${toDay}T23:59:59.999-03:00`).toISOString();
+  }
+  return out;
+}
+
+export function getVoucherDateRange(
+  preset: VoucherDatePreset,
+  opts?: { customFrom?: string; customTo?: string; referenceDate?: Date },
+): { from?: string; to?: string } {
+  if (preset === 'all') return {};
+  if (preset === 'custom') {
+    return dayBoundsSaoPaulo(opts?.customFrom, opts?.customTo);
+  }
+
+  const today = formatDateInSaoPaulo(opts?.referenceDate ?? new Date());
+  if (preset === 'today') return dayBoundsSaoPaulo(today, today);
+  if (preset === 'yesterday') {
+    const yest = addCalendarDays(today, -1);
+    return dayBoundsSaoPaulo(yest, yest);
+  }
+  if (preset === 'this_week') {
+    const dow = dayOfWeekForYmd(today);
+    const offsetFromMonday = (dow + 6) % 7;
+    const start = addCalendarDays(today, -offsetFromMonday);
+    return dayBoundsSaoPaulo(start, today);
+  }
+  if (preset === 'last_week') {
+    const dow = dayOfWeekForYmd(today);
+    const offsetFromMonday = (dow + 6) % 7;
+    const thisWeekStart = addCalendarDays(today, -offsetFromMonday);
+    const lastWeekStart = addCalendarDays(thisWeekStart, -7);
+    const lastWeekEnd = addCalendarDays(thisWeekStart, -1);
+    return dayBoundsSaoPaulo(lastWeekStart, lastWeekEnd);
+  }
+  if (preset === 'this_month') {
+    const [y, m] = today.split('-');
+    return dayBoundsSaoPaulo(`${y}-${m}-01`, today);
+  }
+  if (preset === 'last_month') {
+    const [y, m] = today.split('-').map(Number);
+    const prevYear = m === 1 ? y - 1 : y;
+    const prevMonth = m === 1 ? 12 : m - 1;
+    const prevMonthStr = `${prevYear}-${String(prevMonth).padStart(2, '0')}`;
+    const lastDayNum = new Date(Date.UTC(prevYear, prevMonth, 0, 12, 0, 0)).getUTCDate();
+    return dayBoundsSaoPaulo(
+      `${prevMonthStr}-01`,
+      `${prevMonthStr}-${String(lastDayNum).padStart(2, '0')}`,
+    );
+  }
+  return {};
+}
+
+export function isVoucherInDateRange(
+  issuedAt: string,
+  range: { from?: string; to?: string },
+): boolean {
+  if (!range.from && !range.to) return true;
+  const ts = Date.parse(issuedAt);
+  if (Number.isNaN(ts)) return false;
+  if (range.from && ts < Date.parse(range.from)) return false;
+  if (range.to && ts > Date.parse(range.to)) return false;
+  return true;
+}
+
+export function groupFinalizedBatchesByMonth<T extends { issuedAt: string }>(
+  batches: T[],
+): { monthKey: string; monthLabel: string; batches: T[] }[] {
+  const map = new Map<string, { monthKey: string; monthLabel: string; batches: T[] }>();
+  const labelFmt = new Intl.DateTimeFormat('pt-BR', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'America/Sao_Paulo',
+  });
+
+  for (const batch of batches) {
+    const dateObj = new Date(batch.issuedAt);
+    const monthKey = Number.isNaN(dateObj.getTime())
+      ? '0000-00'
+      : formatDateInSaoPaulo(dateObj).slice(0, 7);
+    let group = map.get(monthKey);
+    if (!group) {
+      let monthLabel = 'Outros';
+      if (monthKey !== '0000-00') {
+        const rawLabel = labelFmt.format(dateObj);
+        monthLabel = rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1);
+      }
+      group = { monthKey, monthLabel, batches: [] };
+      map.set(monthKey, group);
+    }
+    group.batches.push(batch);
+  }
+
+  return [...map.values()].sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+}
+
 export const VOUCHER_EXCHANGE_REASONS: { key: VoucherExchangeReason; label: string }[] = [
   { key: 'produto_esgotado', label: 'Produto esgotado / Não tem mais' },
   { key: 'desistencia', label: 'Desistência do cliente' },
@@ -259,24 +402,37 @@ export async function insertVouchersBatch(
   }
 }
 
-export async function fetchVouchersHistory(tenantId: string, limit = 250): Promise<ConsumptionVoucher[]> {
+export async function fetchVouchersHistory(
+  tenantId: string,
+  opts?: number | { limit?: number; from?: string; to?: string },
+): Promise<ConsumptionVoucher[]> {
   if (!tenantId) return [];
+  const limit = typeof opts === 'number' ? opts : (opts?.limit ?? 300);
+  const from = typeof opts === 'object' ? opts?.from : undefined;
+  const to = typeof opts === 'object' ? opts?.to : undefined;
+  const hasDateFilter = Boolean(from || to);
+
   try {
-    const { data, error } = await (supabase.from('consumption_vouchers' as any) as any)
+    let query = (supabase.from('consumption_vouchers' as any) as any)
       .select('*')
-      .eq('tenant_id', tenantId)
+      .eq('tenant_id', tenantId);
+    if (from) query = query.gte('issued_at', from);
+    if (to) query = query.lte('issued_at', to);
+    const { data, error } = await query
       .order('issued_at', { ascending: false })
       .order('code', { ascending: true })
       .limit(limit);
     if (!error && Array.isArray(data)) {
       const mapped = data.map(dbRowToVoucher);
-      writeLocalVoucherCache(tenantId, mapped);
+      if (!hasDateFilter) {
+        writeLocalVoucherCache(tenantId, mapped);
+      }
       return mapped;
     }
   } catch (err) {
     console.warn('[vouchers] erro ao buscar histórico:', err);
   }
-  return readLocalVoucherCache(tenantId);
+  return readLocalVoucherCache(tenantId).filter(v => isVoucherInDateRange(v.issuedAt, { from, to }));
 }
 
 export async function updateVoucherStatus(
