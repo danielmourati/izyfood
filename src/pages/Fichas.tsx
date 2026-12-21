@@ -68,7 +68,7 @@ export default function Fichas() {
   const [search, setSearch] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [cart, setCart] = useState<VoucherCartItem[]>([]);
-  const [alsoPrintSummary, setAlsoPrintSummary] = useState(false);
+  const [alsoPrintSummary, setAlsoPrintSummary] = useState(true);
 
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [draftOrder, setDraftOrder] = useState<Order | null>(null);
