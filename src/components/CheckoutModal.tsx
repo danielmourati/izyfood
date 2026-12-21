@@ -1277,7 +1277,8 @@ export function CheckoutModal({
             <div className="space-y-3">
               {renderPendingItemPaymentBanner('sub')}
               <PixPaymentView value={subAmountStr} remaining={remaining} onValueChange={setSubAmountStr}
-                onBack={() => setActiveSubModal('list')} onConfirm={handleSavePixSplit} />
+                onBack={() => setActiveSubModal('list')} onConfirm={handleSavePixSplit}
+                hideQuickAmounts={Boolean(pendingItemPayment)} />
             </div>
           ) : activeSubModal !== 'list' ? (
             <div className="space-y-4">
@@ -1793,7 +1794,9 @@ export function CheckoutModal({
               {renderPendingItemPaymentBanner('sub')}
               <div className="text-center space-y-1">
                 <h4 className="text-lg font-extrabold text-foreground">Pagamento em Dinheiro</h4>
-                <p className="text-xs text-muted-foreground">Informe o valor pago ou utilize os atalhos rápidos</p>
+                <p className="text-xs text-muted-foreground">
+                  {pendingItemPayment ? 'Valor calculado dos itens selecionados' : 'Informe o valor pago ou utilize os atalhos rápidos'}
+                </p>
               </div>
 
               {/* Amount Display Input */}
@@ -1803,53 +1806,61 @@ export function CheckoutModal({
                   onValueChange={setSubAmountStr}
                   className="text-center font-extrabold text-2xl h-12 bg-primary/10 border-primary text-primary tracking-wider"
                 />
-                <span className="text-[11px] text-muted-foreground block mt-1">Auto preencher:</span>
-                
-                {/* Auto-fill Button */}
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setSubAmountStr(formatBRLInput(remaining))}
-                  className="w-full mt-1 bg-card hover:bg-muted font-bold text-xs h-9 border-border"
-                >
-                  <strong className="text-primary mr-1">[A]</strong> R$ {fmt(remaining)} (Faltando)
-                </Button>
+                {!pendingItemPayment && (
+                  <>
+                    <span className="text-[11px] text-muted-foreground block mt-1">Auto preencher:</span>
+                    
+                    {/* Auto-fill Button */}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setSubAmountStr(formatBRLInput(remaining))}
+                      className="w-full mt-1 bg-card hover:bg-muted font-bold text-xs h-9 border-border"
+                    >
+                      <strong className="text-primary mr-1">[A]</strong> R$ {fmt(remaining)} (Faltando)
+                    </Button>
+                  </>
+                )}
               </div>
 
               {/* Quick Bill Buttons Grid */}
-              <div className="space-y-1.5">
-                <div className="grid grid-cols-2 gap-2">
-                  {[2, 5, 10, 20, 50, 100].map(val => (
-                    <Button
-                      key={val}
-                      type="button"
-                      variant="outline"
-                      onClick={() => handleQuickBillClick(val)}
-                      className="h-11 text-base font-extrabold bg-muted/40 hover:bg-muted border-border text-foreground"
-                    >
-                      {val},00
-                    </Button>
-                  ))}
+              {!pendingItemPayment && (
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    {[2, 5, 10, 20, 50, 100].map(val => (
+                      <Button
+                        key={val}
+                        type="button"
+                        variant="outline"
+                        onClick={() => handleQuickBillClick(val)}
+                        className="h-11 text-base font-extrabold bg-muted/40 hover:bg-muted border-border text-foreground"
+                      >
+                        {val},00
+                      </Button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground text-center italic">
+                    Clique para preencher. Segure <kbd className="font-mono bg-muted px-1 rounded text-foreground">SHIFT</kbd> para somar ao clicar.
+                    {shiftPressed && <span className="text-emerald-500 font-bold ml-1">(Modo Soma Ativo)</span>}
+                  </p>
                 </div>
-                <p className="text-[11px] text-muted-foreground text-center italic">
-                  Clique para preencher. Segure <kbd className="font-mono bg-muted px-1 rounded text-foreground">SHIFT</kbd> para somar ao clicar.
-                  {shiftPressed && <span className="text-emerald-500 font-bold ml-1">(Modo Soma Ativo)</span>}
-                </p>
-              </div>
+              )}
 
               {/* Limpar & Observação */}
               <div className="space-y-3 pt-2">
-                <div className="flex items-center justify-between">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setSubAmountStr(formatBRLInput(0))}
-                    className="text-xs text-muted-foreground hover:text-foreground gap-1.5"
-                  >
-                    <Brush className="h-4 w-4" /> Limpar
-                  </Button>
-                </div>
+                {!pendingItemPayment && (
+                  <div className="flex items-center justify-between">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setSubAmountStr(formatBRLInput(0))}
+                      className="text-xs text-muted-foreground hover:text-foreground gap-1.5"
+                    >
+                      <Brush className="h-4 w-4" /> Limpar
+                    </Button>
+                  </div>
+                )}
 
                 <div className="space-y-1">
                   <Label className="text-xs font-semibold">Observação (Opcional):</Label>
@@ -1905,43 +1916,51 @@ export function CheckoutModal({
                       onValueChange={setSubAmountStr}
                       className="text-center font-extrabold text-2xl h-12 bg-primary/10 border-primary text-primary tracking-wider"
                     />
-                    <span className="text-[11px] text-muted-foreground block mt-1">Auto preencher:</span>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => setSubAmountStr(formatBRLInput(remaining))}
-                      className="w-full mt-1 bg-card hover:bg-muted font-bold text-xs h-9 border-border"
-                    >
-                      <strong className="text-primary mr-1">[{cardSubtype[0].toUpperCase()}]</strong> R$ {fmt(remaining)} (Faltando)
-                    </Button>
+                    {!pendingItemPayment && (
+                      <>
+                        <span className="text-[11px] text-muted-foreground block mt-1">Auto preencher:</span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => setSubAmountStr(formatBRLInput(remaining))}
+                          className="w-full mt-1 bg-card hover:bg-muted font-bold text-xs h-9 border-border"
+                        >
+                          <strong className="text-primary mr-1">[{cardSubtype[0].toUpperCase()}]</strong> R$ {fmt(remaining)} (Faltando)
+                        </Button>
+                      </>
+                    )}
                   </div>
 
                   {/* Quick Bill Grid */}
-                  <div className="grid grid-cols-2 gap-2">
-                    {[2, 5, 10, 20, 50, 100].map(val => (
-                      <Button
-                        key={val}
-                        type="button"
-                        variant="outline"
-                        onClick={() => handleQuickBillClick(val)}
-                        className="h-10 text-sm font-extrabold bg-muted/40 hover:bg-muted border-border text-foreground"
-                      >
-                        {val},00
-                      </Button>
-                    ))}
-                  </div>
+                  {!pendingItemPayment && (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        {[2, 5, 10, 20, 50, 100].map(val => (
+                          <Button
+                            key={val}
+                            type="button"
+                            variant="outline"
+                            onClick={() => handleQuickBillClick(val)}
+                            className="h-10 text-sm font-extrabold bg-muted/40 hover:bg-muted border-border text-foreground"
+                          >
+                            {val},00
+                          </Button>
+                        ))}
+                      </div>
 
-                  <div className="flex items-center justify-between">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setSubAmountStr(formatBRLInput(0))}
-                      className="text-xs text-muted-foreground hover:text-foreground gap-1.5"
-                    >
-                      <Brush className="h-4 w-4" /> Limpar
-                    </Button>
-                  </div>
+                      <div className="flex items-center justify-between">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setSubAmountStr(formatBRLInput(0))}
+                          className="text-xs text-muted-foreground hover:text-foreground gap-1.5"
+                        >
+                          <Brush className="h-4 w-4" /> Limpar
+                        </Button>
+                      </div>
+                    </>
+                  )}
 
                   <div className="space-y-1">
                     <Label className="text-xs font-semibold">Observação:</Label>
@@ -2049,7 +2068,8 @@ export function CheckoutModal({
             <div className="p-4 sm:p-6 max-w-lg mx-auto space-y-4">
               {renderPendingItemPaymentBanner('sub')}
               <PixPaymentView value={subAmountStr} remaining={remaining} onValueChange={setSubAmountStr}
-                onBack={() => setActiveSubModal('list')} onConfirm={handleSavePixSplit} />
+                onBack={() => setActiveSubModal('list')} onConfirm={handleSavePixSplit}
+                hideQuickAmounts={Boolean(pendingItemPayment)} />
             </div>
           )}
 

@@ -11,9 +11,10 @@ interface PixPaymentViewProps {
   onValueChange: (value: string) => void;
   onBack: () => void;
   onConfirm: () => void;
+  hideQuickAmounts?: boolean;
 }
 
-export function PixPaymentView({ value, remaining, onValueChange, onBack, onConfirm }: PixPaymentViewProps) {
+export function PixPaymentView({ value, remaining, onValueChange, onBack, onConfirm, hideQuickAmounts = false }: PixPaymentViewProps) {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -37,33 +38,39 @@ export function PixPaymentView({ value, remaining, onValueChange, onBack, onConf
           onValueChange={onValueChange}
           className="h-16 border-2 border-primary bg-primary/10 text-center text-2xl md:text-2xl font-extrabold text-primary focus-visible:ring-primary"
         />
-        <Button
-          type="button"
-          variant="outline"
-          className="h-auto min-h-11 w-full whitespace-normal font-bold"
-          onClick={() => onValueChange(formatBRLInput(remaining))}
-        >
-          R$ {fmt(remaining)} (Faltando)
-        </Button>
-      </div>
-
-      <div className="grid grid-cols-2 gap-2">
-        {[2, 5, 10, 20, 50, 100].map(amount => (
+        {!hideQuickAmounts && (
           <Button
-            key={amount}
             type="button"
             variant="outline"
-            className="h-12 bg-muted/40 text-lg font-extrabold"
-            onClick={event => onValueChange(formatBRLInput(event.shiftKey ? parseBRLInput(value) + amount : amount))}
+            className="h-auto min-h-11 w-full whitespace-normal font-bold"
+            onClick={() => onValueChange(formatBRLInput(remaining))}
           >
-            {fmt(amount)}
+            R$ {fmt(remaining)} (Faltando)
           </Button>
-        ))}
+        )}
       </div>
 
-      <Button type="button" variant="ghost" size="sm" onClick={() => onValueChange(formatBRLInput(0))}>
-        <Brush className="mr-2 h-4 w-4" /> Limpar
-      </Button>
+      {!hideQuickAmounts && (
+        <>
+          <div className="grid grid-cols-2 gap-2">
+            {[2, 5, 10, 20, 50, 100].map(amount => (
+              <Button
+                key={amount}
+                type="button"
+                variant="outline"
+                className="h-12 bg-muted/40 text-lg font-extrabold"
+                onClick={event => onValueChange(formatBRLInput(event.shiftKey ? parseBRLInput(value) + amount : amount))}
+              >
+                {fmt(amount)}
+              </Button>
+            ))}
+          </div>
+
+          <Button type="button" variant="ghost" size="sm" onClick={() => onValueChange(formatBRLInput(0))}>
+            <Brush className="mr-2 h-4 w-4" /> Limpar
+          </Button>
+        </>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
         <Button type="button" variant="outline" onClick={onBack}>
