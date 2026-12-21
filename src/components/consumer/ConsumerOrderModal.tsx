@@ -45,6 +45,7 @@ import { TransferItemsModal } from '@/components/TransferItemsModal';
 import { isTableOccupiedError, tableMoveErrorMessage } from '@/lib/transfer-items';
 import { getFlavorLimitState } from '@/lib/flavor-limits';
 import { getOrderPaidTotal, getPaidItemsMap } from '@/lib/item-payments';
+import { isProductOutOfStock, OUT_OF_STOCK_MESSAGE } from '@/lib/stock';
 import {
   isNetworkLikeError,
   OFFLINE_ITEMS_PRESERVED_MESSAGE,
@@ -610,6 +611,10 @@ export function ConsumerOrderModal({
       toast.error('Mesa fechada. Clique em REABRIR para lançar novos produtos.');
       return;
     }
+    if (isProductOutOfStock(prod)) {
+      toast.error(OUT_OF_STOCK_MESSAGE);
+      return;
+    }
     const cat = categories.find(c => c.id === prod.categoryId);
     if (isPizzaOrCalzoneCategory(cat)) {
       setPizzaModalCategory(cat!);
@@ -754,6 +759,13 @@ export function ConsumerOrderModal({
       toast.error('Mesa fechada. Clique em REABRIR para lançar novos produtos.');
       return;
     }
+    if (delta > 0) {
+      const catalogProd = products.find(p => p.id === footerItem.productId);
+      if (isProductOutOfStock(catalogProd)) {
+        toast.error(OUT_OF_STOCK_MESSAGE);
+        return;
+      }
+    }
     applyFooterItemChange(changeUnsentItemQuantity(items, footerItem.id, delta));
   };
 
@@ -765,6 +777,10 @@ export function ConsumerOrderModal({
   const handlePersonalizeProduct = (prod: Product) => {
     if (isLocked) {
       toast.error('Mesa fechada. Clique em REABRIR para lançar novos produtos.');
+      return;
+    }
+    if (isProductOutOfStock(prod)) {
+      toast.error(OUT_OF_STOCK_MESSAGE);
       return;
     }
     const cat = categories.find(c => c.id === prod.categoryId);
@@ -1473,6 +1489,7 @@ export function ConsumerOrderModal({
                         const catObj = categories.find(c => c.id === prod.categoryId);
                         const catName = catObj?.name || 'GERAL';
                         const isSelected = selectedMobileProduct?.id === prod.id;
+                        const outOfStock = isProductOutOfStock(prod);
                         const displayPrice = isPizzaOrCalzoneCategory(catObj)
                           ? `a partir de R$ ${fmt(getMinimumProductPrice(prod, catObj))}`
                           : `R$ ${fmt(prod.price)}${isWeightedProduct(prod) ? '/kg' : ''}`;
@@ -1480,19 +1497,31 @@ export function ConsumerOrderModal({
                         return (
                           <button
                             key={prod.id}
+                            type="button"
+                            disabled={outOfStock}
                             onClick={() => handleAddDirect(prod)}
-                            className={`bg-[#d926b5] hover:bg-[#c01da0] active:scale-95 text-white font-bold p-3 rounded-lg shadow-md text-left flex flex-col justify-between h-28 relative transition-transform ${
-                              isSelected ? 'border-2 border-black ring-2 ring-black/20' : 'border border-transparent'
+                            className={`font-bold p-3 rounded-lg shadow-md text-left flex flex-col justify-between h-28 relative transition-transform ${
+                              outOfStock
+                                ? 'bg-muted text-muted-foreground border border-border opacity-65 cursor-not-allowed'
+                                : `bg-[#d926b5] hover:bg-[#c01da0] active:scale-95 text-white ${
+                                    isSelected ? 'border-2 border-black ring-2 ring-black/20' : 'border border-transparent'
+                                  }`
                             }`}
                           >
-                            <span className="text-sm sm:text-base font-extrabold leading-tight line-clamp-3 drop-shadow-xs text-white">
+                            <span className={`text-sm sm:text-base font-extrabold leading-tight line-clamp-3 ${outOfStock ? 'text-muted-foreground' : 'drop-shadow-xs text-white'}`}>
                               {prod.name}
                             </span>
-                            <div className="flex justify-between items-end w-full pt-1">
-                              <span className="text-xs sm:text-sm font-black drop-shadow-xs text-white">{displayPrice}</span>
-                              <span className="bg-[#00b050] text-white text-[10px] font-black px-2 py-0.5 rounded-md uppercase max-w-[55%] truncate shadow-xs tracking-wider">
-                                {catName}
-                              </span>
+                            <div className="flex justify-between items-end w-full pt-1 gap-1">
+                              <span className={`text-xs sm:text-sm font-black ${outOfStock ? 'text-muted-foreground' : 'drop-shadow-xs text-white'}`}>{displayPrice}</span>
+                              {outOfStock ? (
+                                <span className="bg-destructive text-destructive-foreground text-[10px] font-black px-2 py-0.5 rounded-md uppercase shrink-0 shadow-xs tracking-wider">
+                                  Sem estoque
+                                </span>
+                              ) : (
+                                <span className="bg-[#00b050] text-white text-[10px] font-black px-2 py-0.5 rounded-md uppercase max-w-[55%] truncate shadow-xs tracking-wider">
+                                  {catName}
+                                </span>
+                              )}
                             </div>
                           </button>
                         );
@@ -2145,19 +2174,27 @@ export function ConsumerOrderModal({
                     ) : (
                       productSearchResults.map(prod => {
                         const prodCat = categories.find(c => c.id === prod.categoryId);
+                        const outOfStock = isProductOutOfStock(prod);
                         return (
                           <button
                             key={prod.id}
                             type="button"
-                            disabled={isLocked}
+                            disabled={isLocked || outOfStock}
                             onClick={() => {
                               handleAddDirect(prod);
                               setItemSearchQuery('');
                             }}
                             className="w-full text-left px-3 py-2 text-xs hover:bg-muted/60 flex items-center justify-between gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                           >
-                            <span className="font-bold text-foreground truncate">{prod.name}</span>
-                            <span className="text-primary font-bold shrink-0">
+                            <span className="font-bold text-foreground truncate flex items-center gap-1.5 min-w-0">
+                              <span className="truncate">{prod.name}</span>
+                              {outOfStock && (
+                                <span className="bg-destructive text-destructive-foreground text-[9px] font-bold px-1.5 py-0.5 rounded uppercase shrink-0">
+                                  Sem estoque
+                                </span>
+                              )}
+                            </span>
+                            <span className={`font-bold shrink-0 ${outOfStock ? 'text-muted-foreground' : 'text-primary'}`}>
                               {isPizzaOrCalzoneCategory(prodCat)
                                 ? `a partir de R$ ${fmt(getMinimumProductPrice(prod, prodCat))}`
                                 : `R$ ${fmt(prod.price)}${isWeightedProduct(prod) ? '/kg' : ''}`}

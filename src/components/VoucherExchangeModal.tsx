@@ -14,6 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { fmt } from '@/lib/utils';
+import { isProductOutOfStock } from '@/lib/stock';
 import {
   type ConsumptionVoucher,
   type VoucherExchangeReason,
@@ -233,6 +234,7 @@ export function VoucherExchangeModal({
               ) : (
                 filteredProducts.map(prod => {
                   const isCurrent = Boolean(voucher && prod.id === voucher.productId);
+                  const outOfStock = isProductOutOfStock(prod);
                   const isSelected = selectedProduct?.id === prod.id;
                   const diff = voucher
                     ? computeVoucherExchangeDiff(voucher.unitPrice, Number(prod.price))
@@ -241,10 +243,10 @@ export function VoucherExchangeModal({
                     <button
                       key={prod.id}
                       type="button"
-                      disabled={isCurrent}
+                      disabled={isCurrent || outOfStock}
                       onClick={() => setSelectedProduct(prod)}
                       className={`w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-xs transition-colors ${
-                        isCurrent
+                        isCurrent || outOfStock
                           ? 'opacity-50 cursor-not-allowed bg-muted/30'
                           : isSelected
                             ? 'bg-primary/10 text-foreground'
@@ -259,9 +261,14 @@ export function VoucherExchangeModal({
                             Atual
                           </Badge>
                         )}
+                        {!isCurrent && outOfStock && (
+                          <Badge variant="destructive" className="text-[10px] shrink-0">
+                            Sem estoque
+                          </Badge>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        {!isCurrent && (
+                        {!isCurrent && !outOfStock && (
                           <Badge
                             variant={diff === 0 ? 'secondary' : diff > 0 ? 'default' : 'outline'}
                             className="text-[10px] tabular-nums"

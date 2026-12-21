@@ -12,6 +12,7 @@ import { VoucherExchangeModal, type VoucherExchangeConfirmPayload } from '@/comp
 import { hasTenantMasterPassword } from '@/lib/master-password';
 import { logAudit } from '@/lib/audit';
 import { fmt } from '@/lib/utils';
+import { isProductOutOfStock, OUT_OF_STOCK_MESSAGE } from '@/lib/stock';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -160,6 +161,10 @@ export default function Fichas() {
 
   const addQuantity = (product: Product, delta: number) => {
     if (delta <= 0) return;
+    if (isProductOutOfStock(product)) {
+      toast.error(OUT_OF_STOCK_MESSAGE);
+      return;
+    }
     clearQtyDraft(product.id);
     setCart(prev => {
       const idx = prev.findIndex(c => c.product.id === product.id);
@@ -851,19 +856,24 @@ export default function Fichas() {
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
                 {filteredProducts.map(prod => {
                   const inCart = cart.find(c => c.product.id === prod.id);
+                  const outOfStock = isProductOutOfStock(prod);
                   return (
-                    <Card key={prod.id} className={inCart ? 'border-primary/60 bg-primary/5' : ''}>
+                    <Card key={prod.id} className={outOfStock ? 'opacity-60 bg-muted/30' : inCart ? 'border-primary/60 bg-primary/5' : ''}>
                       <CardContent className="p-3 flex flex-col justify-between gap-2.5 h-full">
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <p className="font-semibold text-sm leading-snug">{prod.name}</p>
-                            <p className="text-xs font-bold text-primary mt-0.5">R$ {fmt(prod.price)}</p>
+                            <p className={`text-xs font-bold mt-0.5 ${outOfStock ? 'text-muted-foreground' : 'text-primary'}`}>R$ {fmt(prod.price)}</p>
                           </div>
-                          {inCart && (
+                          {outOfStock ? (
+                            <Badge variant="destructive" className="shrink-0 text-[10px]">
+                              Sem estoque
+                            </Badge>
+                          ) : inCart ? (
                             <Badge variant="default" className="shrink-0 tabular-nums">
                               {inCart.quantity}x
                             </Badge>
-                          )}
+                          ) : null}
                         </div>
                         <div className={`grid gap-1.5 ${inCart ? 'grid-cols-4' : 'grid-cols-3'}`}>
                           {inCart && (
@@ -877,13 +887,13 @@ export default function Fichas() {
                               -1
                             </Button>
                           )}
-                          <Button type="button" size="sm" variant="outline" className="h-8 text-xs font-bold" onClick={() => addQuantity(prod, 1)}>
+                          <Button type="button" size="sm" variant="outline" disabled={outOfStock} className="h-8 text-xs font-bold" onClick={() => addQuantity(prod, 1)}>
                             +1
                           </Button>
-                          <Button type="button" size="sm" variant="outline" className="h-8 text-xs font-bold" onClick={() => addQuantity(prod, 5)}>
+                          <Button type="button" size="sm" variant="outline" disabled={outOfStock} className="h-8 text-xs font-bold" onClick={() => addQuantity(prod, 5)}>
                             +5
                           </Button>
-                          <Button type="button" size="sm" variant="secondary" className="h-8 text-xs font-bold" onClick={() => addQuantity(prod, 10)}>
+                          <Button type="button" size="sm" variant="secondary" disabled={outOfStock} className="h-8 text-xs font-bold" onClick={() => addQuantity(prod, 10)}>
                             +10
                           </Button>
                         </div>

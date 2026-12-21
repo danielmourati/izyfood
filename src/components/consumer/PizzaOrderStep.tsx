@@ -23,6 +23,7 @@ import {
   isProductPizzaFlavor,
   resolveEffectivePizzaSizeMaxFlavors,
 } from '@/lib/pizza';
+import { isProductOutOfStock } from '@/lib/stock';
 
 interface PizzaOrderStepProps {
   category: ProductCategory;
@@ -814,21 +815,34 @@ export function PizzaOrderStep({
           ) : (
             flavorsForSize.map(entry => {
               const { product, sizePrice } = entry;
+              const outOfStock = isProductOutOfStock(product);
               const isChecked = selectedFlavorIds.includes(product.id);
-              const isDisabled = flavorCount >= 2 && !isChecked && selectedFlavorIds.length >= flavorCount;
+              const isDisabled = outOfStock || (flavorCount >= 2 && !isChecked && selectedFlavorIds.length >= flavorCount);
 
               if (flavorCount === 1) {
                 return (
                   <button
                     key={product.id}
                     type="button"
+                    disabled={outOfStock}
                     onClick={() => handleSelectSingleFlavorFromList(entry)}
-                    className="w-full p-3.5 sm:p-4 flex items-start justify-between gap-3 text-left hover:bg-muted/40 active:bg-muted/60 transition-colors"
+                    className={`w-full p-3.5 sm:p-4 flex items-start justify-between gap-3 text-left transition-colors ${
+                      outOfStock
+                        ? 'opacity-50 cursor-not-allowed'
+                        : 'hover:bg-muted/40 active:bg-muted/60'
+                    }`}
                   >
                     <div className="min-w-0 flex-1 space-y-1">
-                      <h4 className="font-bold text-sm sm:text-base text-foreground leading-snug">
-                        {product.name}
-                      </h4>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="font-bold text-sm sm:text-base text-foreground leading-snug">
+                          {product.name}
+                        </h4>
+                        {outOfStock && (
+                          <span className="bg-destructive text-destructive-foreground text-[10px] font-bold px-1.5 py-0.5 rounded uppercase shrink-0">
+                            Sem estoque
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs sm:text-sm font-bold text-[#9333ea] dark:text-[#c084fc]">
                         a partir de R$ {fmt(sizePrice)}
                       </p>
@@ -867,9 +881,16 @@ export function PizzaOrderStep({
                   />
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <h4 className="font-bold text-sm sm:text-base text-foreground leading-snug">
-                        {product.name}
-                      </h4>
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <h4 className="font-bold text-sm sm:text-base text-foreground leading-snug">
+                          {product.name}
+                        </h4>
+                        {outOfStock && (
+                          <span className="bg-destructive text-destructive-foreground text-[10px] font-bold px-1.5 py-0.5 rounded uppercase shrink-0">
+                            Sem estoque
+                          </span>
+                        )}
+                      </div>
                       {isChecked && (
                         <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#7c2289] text-white shrink-0">
                           1/{flavorCount}

@@ -9,6 +9,8 @@ import { useStore } from '@/contexts/StoreContext';
 import { fmt } from '@/lib/utils';
 import { getMinimumProductPrice, isPizzaOrCalzoneCategory } from '@/lib/pizza';
 import { isWeightedProduct } from '@/lib/weight';
+import { isProductOutOfStock, OUT_OF_STOCK_MESSAGE } from '@/lib/stock';
+import { toast } from 'sonner';
 
 interface ConsumerProductFinderModalProps {
   open: boolean;
@@ -83,11 +85,23 @@ export function ConsumerProductFinderModal({
       if (e.key === 'F11') {
         e.preventDefault();
         const prod = filteredProducts[selectedRowIndex];
-        if (prod) onAddDirect(prod);
+        if (prod) {
+          if (isProductOutOfStock(prod)) {
+            toast.error(OUT_OF_STOCK_MESSAGE);
+            return;
+          }
+          onAddDirect(prod);
+        }
       } else if (e.key === 'Enter') {
         e.preventDefault();
         const prod = filteredProducts[selectedRowIndex];
-        if (prod) onPersonalize(prod);
+        if (prod) {
+          if (isProductOutOfStock(prod)) {
+            toast.error(OUT_OF_STOCK_MESSAGE);
+            return;
+          }
+          onPersonalize(prod);
+        }
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSelectedRowIndex(i => Math.min(filteredProducts.length - 1, i + 1));
@@ -224,12 +238,15 @@ export function ConsumerProductFinderModal({
                       filteredProducts.map((prod, idx) => {
                         const cat = getCategoryById(prod.categoryId);
                         const isSelectedRow = idx === selectedRowIndex;
+                        const outOfStock = isProductOutOfStock(prod);
                         return (
                           <tr
                             key={prod.id}
                             onClick={() => setSelectedRowIndex(idx)}
-                            onDoubleClick={() => onPersonalize(prod)}
-                            className={`cursor-pointer transition-colors ${
+                            onDoubleClick={() => {
+                              if (!outOfStock) onPersonalize(prod);
+                            }}
+                            className={`transition-colors ${outOfStock ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'} ${
                               isSelectedRow
                                 ? 'bg-primary text-primary-foreground font-medium'
                                 : idx % 2 === 0
@@ -241,7 +258,16 @@ export function ConsumerProductFinderModal({
                             <td className="py-2.5 px-2 text-center opacity-70 font-mono text-[11px]">
                               {prod.id.slice(0, 4)}
                             </td>
-                            <td className="py-2.5 px-3 font-semibold">{prod.name}</td>
+                            <td className="py-2.5 px-3 font-semibold">
+                              <span className="inline-flex flex-wrap items-center gap-1.5">
+                                <span>{prod.name}</span>
+                                {outOfStock && (
+                                  <span className="bg-destructive text-destructive-foreground text-[9px] font-bold px-1.5 py-0.5 rounded uppercase shrink-0">
+                                    Sem estoque
+                                  </span>
+                                )}
+                              </span>
+                            </td>
                             <td className="py-2.5 px-3 text-right font-bold">
                               {isPizzaOrCalzoneCategory(cat)
                                 ? `a partir de R$ ${fmt(getMinimumProductPrice(prod, cat))}`
@@ -252,12 +278,13 @@ export function ConsumerProductFinderModal({
                             <td className="py-2 px-3 text-center">
                               <button
                                 type="button"
+                                disabled={outOfStock}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onAddDirect(prod);
                                 }}
-                                className="inline-flex items-center justify-center h-7 w-7 rounded-full bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-transform active:scale-95"
-                                title="Adicionar diretamente ao pedido (F11)"
+                                className="inline-flex items-center justify-center h-7 w-7 rounded-full bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-transform active:scale-95 disabled:bg-muted disabled:text-muted-foreground disabled:cursor-not-allowed disabled:active:scale-100"
+                                title={outOfStock ? 'Produto sem estoque' : 'Adicionar diretamente ao pedido (F11)'}
                               >
                                 <Plus className="h-4 w-4 stroke-[3]" />
                               </button>
@@ -267,12 +294,13 @@ export function ConsumerProductFinderModal({
                             <td className="py-2 px-3 text-center">
                               <button
                                 type="button"
+                                disabled={outOfStock}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onPersonalize(prod);
                                 }}
-                                className="inline-flex items-center justify-center h-7 w-7 rounded-full bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-transform active:scale-95"
-                                title="Personalizar adicionais e observações (Enter)"
+                                className="inline-flex items-center justify-center h-7 w-7 rounded-full bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-transform active:scale-95 disabled:bg-muted disabled:text-muted-foreground disabled:cursor-not-allowed disabled:active:scale-100"
+                                title={outOfStock ? 'Produto sem estoque' : 'Personalizar adicionais e observações (Enter)'}
                               >
                                 <MoreHorizontal className="h-4 w-4 stroke-[3]" />
                               </button>
@@ -289,21 +317,35 @@ export function ConsumerProductFinderModal({
               <div className="flex-1 overflow-auto p-3 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                 {filteredProducts.map((prod) => {
                   const cat = getCategoryById(prod.categoryId);
+                  const outOfStock = isProductOutOfStock(prod);
                   return (
                     <div
                       key={prod.id}
-                      onClick={() => onPersonalize(prod)}
-                      className="bg-card hover:bg-muted/40 border border-border p-3 rounded flex flex-col justify-between cursor-pointer transition-all active:scale-95 shadow-xs"
+                      onClick={() => {
+                        if (!outOfStock) onPersonalize(prod);
+                      }}
+                      className={`border border-border p-3 rounded flex flex-col justify-between transition-all shadow-xs ${
+                        outOfStock
+                          ? 'bg-muted/30 opacity-60 cursor-not-allowed'
+                          : 'bg-card hover:bg-muted/40 cursor-pointer active:scale-95'
+                      }`}
                     >
                       <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-primary">
-                          {cat?.name || 'Geral'}
-                        </span>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-primary truncate">
+                            {cat?.name || 'Geral'}
+                          </span>
+                          {outOfStock && (
+                            <span className="bg-destructive text-destructive-foreground text-[9px] font-bold px-1.5 py-0.5 rounded uppercase shrink-0">
+                              Sem estoque
+                            </span>
+                          )}
+                        </div>
                         <h4 className="font-bold text-sm text-foreground mt-1 line-clamp-2">{prod.name}</h4>
                       </div>
 
                       <div className="mt-3 flex items-center justify-between">
-                        <span className="font-extrabold text-sm text-emerald-600 dark:text-emerald-400">
+                        <span className={`font-extrabold text-sm ${outOfStock ? 'text-muted-foreground' : 'text-emerald-600 dark:text-emerald-400'}`}>
                           {isPizzaOrCalzoneCategory(cat)
                             ? `a partir de R$ ${fmt(getMinimumProductPrice(prod, cat))}`
                             : `R$ ${fmt(prod.price)}${isWeightedProduct(prod) ? '/kg' : ''}`}
@@ -311,21 +353,25 @@ export function ConsumerProductFinderModal({
                         <div className="flex gap-1">
                           <button
                             type="button"
+                            disabled={outOfStock}
                             onClick={(e) => {
                               e.stopPropagation();
                               onAddDirect(prod);
                             }}
-                            className="p-1.5 rounded-full bg-blue-600 text-white hover:bg-blue-700"
+                            title={outOfStock ? 'Produto sem estoque' : 'Adicionar diretamente'}
+                            className="p-1.5 rounded-full bg-blue-600 text-white hover:bg-blue-700 disabled:bg-muted disabled:text-muted-foreground disabled:cursor-not-allowed"
                           >
                             <Plus className="h-3.5 w-3.5" />
                           </button>
                           <button
                             type="button"
+                            disabled={outOfStock}
                             onClick={(e) => {
                               e.stopPropagation();
                               onPersonalize(prod);
                             }}
-                            className="p-1.5 rounded-full bg-muted text-foreground hover:bg-muted/80"
+                            title={outOfStock ? 'Produto sem estoque' : 'Personalizar'}
+                            className="p-1.5 rounded-full bg-muted text-foreground hover:bg-muted/80 disabled:text-muted-foreground disabled:cursor-not-allowed"
                           >
                             <MoreHorizontal className="h-3.5 w-3.5" />
                           </button>
