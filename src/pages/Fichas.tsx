@@ -1098,85 +1098,95 @@ export default function Fichas() {
               )}
 
               {finalizedByMonth.length > 0 && (
-                <div className="space-y-4">
+                <div className="space-y-3">
                   <div className="flex items-center gap-2 pt-2 border-t">
                     <h3 className="text-sm font-bold text-foreground">
                       Lotes finalizados ({finalizedBatches.length})
                     </h3>
                   </div>
 
-                  {finalizedByMonth.map(monthGroup => {
-                    const monthTotal = monthGroup.batches.reduce((s, b) => s + b.totalValue, 0);
-                    return (
-                      <div key={monthGroup.monthKey} className="space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
-                          <span className="font-bold text-sm text-foreground flex items-center gap-1.5">
-                            <Calendar className="h-3.5 w-3.5 text-muted-foreground" />
-                            {monthGroup.monthLabel}
-                          </span>
-                          <span className="text-muted-foreground font-medium tabular-nums">
-                            {monthGroup.batches.length} lote{monthGroup.batches.length > 1 ? 's' : ''} · R$ {fmt(monthTotal)}
-                          </span>
-                        </div>
-
-                        <Accordion type="multiple" className="space-y-2">
-                          {monthGroup.batches.map(batch => {
-                            const allCanceled = batch.activeVouchers.length === 0;
-                            return (
-                              <AccordionItem
-                                key={batch.batchId}
-                                value={batch.batchId}
-                                className="rounded-lg border bg-card overflow-hidden"
-                              >
-                                <AccordionTrigger className="px-4 py-3 hover:no-underline hover:bg-muted/30 text-left">
-                                  <div className="text-xs space-y-0.5 pr-3">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="font-semibold text-sm text-foreground">
-                                        Lote · {batch.vouchers.length} ficha{batch.vouchers.length > 1 ? 's' : ''} · R$ {fmt(batch.totalValue)}
-                                      </span>
-                                      <Badge variant={allCanceled ? 'destructive' : 'secondary'} className="text-[10px]">
-                                        {allCanceled ? 'Cancelado' : 'Baixado'}
-                                      </Badge>
-                                    </div>
-                                    <div className="text-muted-foreground font-normal">
-                                      {new Date(batch.issuedAt).toLocaleString('pt-BR')} · Operador: {batch.issuedByName}
-                                    </div>
-                                  </div>
-                                </AccordionTrigger>
-                                <AccordionContent className="pb-0 border-t">
-                                  <div className="divide-y">
-                                    {batch.vouchers.map(v => {
-                                      const badge = STATUS_BADGE[v.status] || STATUS_BADGE.emitida;
-                                      return (
-                                        <div key={v.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                                          <div className="min-w-0 flex-1">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                              <span className="font-mono font-bold text-primary">{v.code}</span>
-                                              <span className="font-semibold text-sm text-foreground">{v.productName}</span>
-                                              <Badge variant="outline" className="text-[10px]">
-                                                Ficha {String(v.sequenceNumber).padStart(2, '0')}/{String(v.batchItemTotal).padStart(2, '0')}
-                                              </Badge>
-                                              <Badge variant={badge.variant} className="text-[10px]">{badge.label}</Badge>
-                                              {v.reprintCount > 0 && (
-                                                <Badge variant="secondary" className="text-[10px]">
-                                                  Reimpressa {v.reprintCount}x
-                                                </Badge>
-                                              )}
-                                            </div>
-                                          </div>
-                                          <span className="font-bold tabular-nums shrink-0">R$ {fmt(v.unitPrice)}</span>
+                  <Accordion type="multiple" className="space-y-2.5">
+                    {finalizedByMonth.map(monthGroup => {
+                      const monthTotal = monthGroup.batches.reduce((s, b) => s + b.totalValue, 0);
+                      const monthVouchersCount = monthGroup.batches.reduce((s, b) => s + b.vouchers.length, 0);
+                      return (
+                        <AccordionItem
+                          key={monthGroup.monthKey}
+                          value={monthGroup.monthKey}
+                          className="rounded-lg border bg-card overflow-hidden"
+                        >
+                          <AccordionTrigger className="px-4 py-3 hover:no-underline hover:bg-muted/40 text-left">
+                            <div className="flex flex-1 flex-wrap items-center justify-between gap-2 pr-3 text-xs">
+                              <span className="font-bold text-sm text-foreground flex items-center gap-1.5">
+                                <Calendar className="h-4 w-4 text-muted-foreground shrink-0" />
+                                {monthGroup.monthLabel}
+                              </span>
+                              <span className="text-xs text-muted-foreground font-medium tabular-nums">
+                                {monthGroup.batches.length} lote{monthGroup.batches.length > 1 ? 's' : ''} · {monthVouchersCount} ficha{monthVouchersCount > 1 ? 's' : ''} · R$ {fmt(monthTotal)}
+                              </span>
+                            </div>
+                          </AccordionTrigger>
+                          <AccordionContent className="px-3 pt-2.5 pb-3 border-t bg-muted/15">
+                            <Accordion type="multiple" className="space-y-2">
+                              {monthGroup.batches.map(batch => {
+                                const allCanceled = batch.activeVouchers.length === 0;
+                                return (
+                                  <AccordionItem
+                                    key={batch.batchId}
+                                    value={batch.batchId}
+                                    className="rounded-lg border bg-card overflow-hidden"
+                                  >
+                                    <AccordionTrigger className="px-4 py-3 hover:no-underline hover:bg-muted/30 text-left">
+                                      <div className="text-xs space-y-0.5 pr-3">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span className="font-semibold text-sm text-foreground">
+                                            Lote · {batch.vouchers.length} ficha{batch.vouchers.length > 1 ? 's' : ''} · R$ {fmt(batch.totalValue)}
+                                          </span>
+                                          <Badge variant={allCanceled ? 'destructive' : 'secondary'} className="text-[10px]">
+                                            {allCanceled ? 'Cancelado' : 'Baixado'}
+                                          </Badge>
                                         </div>
-                                      );
-                                    })}
-                                  </div>
-                                </AccordionContent>
-                              </AccordionItem>
-                            );
-                          })}
-                        </Accordion>
-                      </div>
-                    );
-                  })}
+                                        <div className="text-muted-foreground font-normal">
+                                          {new Date(batch.issuedAt).toLocaleString('pt-BR')} · Operador: {batch.issuedByName}
+                                        </div>
+                                      </div>
+                                    </AccordionTrigger>
+                                    <AccordionContent className="pb-0 border-t">
+                                      <div className="divide-y">
+                                        {batch.vouchers.map(v => {
+                                          const badge = STATUS_BADGE[v.status] || STATUS_BADGE.emitida;
+                                          return (
+                                            <div key={v.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                              <div className="min-w-0 flex-1">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                  <span className="font-mono font-bold text-primary">{v.code}</span>
+                                                  <span className="font-semibold text-sm text-foreground">{v.productName}</span>
+                                                  <Badge variant="outline" className="text-[10px]">
+                                                    Ficha {String(v.sequenceNumber).padStart(2, '0')}/{String(v.batchItemTotal).padStart(2, '0')}
+                                                  </Badge>
+                                                  <Badge variant={badge.variant} className="text-[10px]">{badge.label}</Badge>
+                                                  {v.reprintCount > 0 && (
+                                                    <Badge variant="secondary" className="text-[10px]">
+                                                      Reimpressa {v.reprintCount}x
+                                                    </Badge>
+                                                  )}
+                                                </div>
+                                              </div>
+                                              <span className="font-bold tabular-nums shrink-0">R$ {fmt(v.unitPrice)}</span>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    </AccordionContent>
+                                  </AccordionItem>
+                                );
+                              })}
+                            </Accordion>
+                          </AccordionContent>
+                        </AccordionItem>
+                      );
+                    })}
+                  </Accordion>
                 </div>
               )}
             </div>
