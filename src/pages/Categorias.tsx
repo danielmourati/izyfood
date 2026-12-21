@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { ProductCategory } from '@/types';
+import { isPizzaOrCalzoneCategory } from '@/lib/pizza';
 
 const Categorias = () => {
   const { categories, setCategories, products } = useStore();
