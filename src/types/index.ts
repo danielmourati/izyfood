@@ -183,11 +183,20 @@ export interface User {
   pin: string;
 }
 
+export interface PaidItemAllocation {
+  itemId: string;
+  quantity: number;    // units paid in this split (for weight items, 1 = whole item)
+  amount: number;      // item subtotal covered in this split (excluding serviceFee)
+  name?: string;       // item name snapshot
+  serviceFee?: number; // proportional service fee covered in this split (if any)
+}
+
 export interface PaymentSplit {
   id?: string;
   method: PaymentMethod;
   amount: number;
   notes?: string;
+  paidItems?: PaidItemAllocation[];
 }
 
 export interface DiscountCoupon {

@@ -9,13 +9,21 @@ import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useStore } from '@/contexts/StoreContext';
 import { supabase } from '@/integrations/supabase/client';
-import { Order, PaymentMethod, PaymentSplit, Customer } from '@/types';
+import { Order, PaidItemAllocation, PaymentMethod, PaymentSplit, Customer } from '@/types';
 import { fmt, formatBRLInput, parseBRLInput } from '@/lib/utils';
+import {
+  computeSelectedItemsPayment,
+  formatPaidItemsLabel,
+  getPaidItemsMap,
+} from '@/lib/item-payments';
+import { formatWeightKg } from '@/lib/weight';
+import { OrderItemDetails } from '@/components/OrderItemDetails';
+import { Checkbox } from '@/components/ui/checkbox';
 import { PixPaymentView } from '@/components/PixPaymentView';
 import {
-  CreditCard, QrCode, Wallet, Banknote, Plus, Trash2, Percent, DollarSign,
+  CreditCard, QrCode, Wallet, Banknote, Plus, Minus, Trash2, Percent, DollarSign,
   Ticket, Star, AlertTriangle, ExternalLink, ChevronDown, ChevronUp, Printer,
-  Info, CheckCircle2, ChevronLeft, ShoppingBag, X, Check, Search, Brush, UserPlus, Menu, Unlock
+  Info, CheckCircle2, ChevronLeft, ShoppingBag, X, Check, Search, Brush, UserPlus, Menu, Unlock, ListChecks
 } from 'lucide-react';
 import { useTenantNavigate } from '@/hooks/use-tenant-navigate';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -36,9 +44,10 @@ interface CheckoutModalProps {
   onComplete: (finalizedOrder?: Order) => void | Promise<void>;
   beforeCompleteSale?: (finalOrder: Order) => Promise<void>;
   suppressDefaultBillPrint?: boolean;
+  onSplitsChange?: (nextSplits: PaymentSplit[]) => void;
 }
 
-type SubModalType = 'list' | 'dinheiro' | 'cartao' | 'fiado' | 'pix';
+type SubModalType = 'list' | 'items' | 'dinheiro' | 'cartao' | 'fiado' | 'pix';
 type CardBrand = 'visa' | 'master' | 'amex' | 'outra';
 
 const paymentMethodsConfig: { key: PaymentMethod; cardSubtype?: 'credito' | 'debito' | 'refeicao'; shortcut: string; label: string; icon: React.ElementType }[] = [
@@ -58,6 +67,7 @@ export function CheckoutModal({
   onComplete,
   beforeCompleteSale,
   suppressDefaultBillPrint = false,
+  onSplitsChange,
 }: CheckoutModalProps) {
   const navigate = useTenantNavigate();
   const { completeSale, customers, setCustomers, coupons, products, isCashRegisterOpen, settings, setOrders, orders: storeOrders, fetchAll } = useStore();
@@ -97,6 +107,19 @@ export function CheckoutModal({
   const [authorizationCode, setAuthorizationCode] = useState('');
   const [nsuCode, setNsuCode] = useState('');
 
+  // Individual item payment states
+  const [itemSelection, setItemSelection] = useState<Record<string, number>>({});
+  const [includeItemServiceFee, setIncludeItemServiceFee] = useState(true);
+  const [pendingItemPayment, setPendingItemPayment] = useState<{
+    paidItems: PaidItemAllocation[];
+    totalAmount: number;
+    itemsSubtotal: number;
+    serviceFeeTotal: number;
+    summaryText: string;
+  } | null>(null);
+  const [itemsAccordionOpen, setItemsAccordionOpen] = useState(true);
+  const [printingBill, setPrintingBill] = useState(false);
+
   // Fiado search & quick new customer
   const [fiadoSearch, setFiadoSearch] = useState('');
   const [selectedFiadoCustomerId, setSelectedFiadoCustomerId] = useState<string | null>(null);
@@ -120,6 +143,8 @@ export function CheckoutModal({
 
   const splitsPersistedRef = useRef<string>('');
   const splitsLoadedRef = useRef(false);
+  const onSplitsChangeRef = useRef(onSplitsChange);
+  onSplitsChangeRef.current = onSplitsChange;
   const [splitsSaveError, setSplitsSaveError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -130,6 +155,9 @@ export function CheckoutModal({
       });
       splitsLoadedRef.current = false;
       setSplitsSaveError(null);
+      setItemSelection({});
+      setIncludeItemServiceFee(true);
+      setPendingItemPayment(null);
       const storeOrder = order?.id ? storeOrders.find(o => o.id === order.id) : undefined;
       const existing = storeOrder?.paymentSplits || order?.paymentSplits || [];
       splitsPersistedRef.current = JSON.stringify(existing);
@@ -144,6 +172,7 @@ export function CheckoutModal({
             setSplits(prev => {
               if (prev.length > 0 && JSON.stringify(prev) !== splitsPersistedRef.current) return prev;
               splitsPersistedRef.current = JSON.stringify(dbSplits);
+              onSplitsChangeRef.current?.(dbSplits);
               return dbSplits;
             });
           }
@@ -156,6 +185,9 @@ export function CheckoutModal({
       setCashRegisterChecked(false);
       setOpenCashModal(false);
       setOpeningCashAmount('');
+      setItemSelection({});
+      setIncludeItemServiceFee(true);
+      setPendingItemPayment(null);
     }
   }, [open]);
 
@@ -167,6 +199,7 @@ export function CheckoutModal({
     splitsPersistedRef.current = key;
     const orderId = order.id;
     const value = splits.length > 0 ? splits : undefined;
+    onSplitsChangeRef.current?.(splits);
     setOrders(prev => prev.map(o => o.id === orderId ? { ...o, paymentSplits: value } : o));
     supabase.from('orders').update({ payment_splits: (value as any) ?? null }).eq('id', orderId).then(({ error }) => {
       setSplitsSaveError(error ? 'Não foi possível salvar o valor recebido. Verifique a conexão.' : null);
@@ -206,6 +239,26 @@ export function CheckoutModal({
   const remaining = Math.max(0, Math.round((finalTotal - totalAssigned) * 100) / 100);
   const hasFiado = splits.some(s => s.method === 'fiado');
 
+  const orderItems = order?.items || [];
+  const paidItemsMap = useMemo(
+    () => getPaidItemsMap(orderItems, splits),
+    [orderItems, splits],
+  );
+  const hasUnpaidItems = useMemo(
+    () => orderItems.some(it => !paidItemsMap[it.id]?.isFullyPaid),
+    [orderItems, paidItemsMap],
+  );
+  const selectedPaymentCalc = useMemo(
+    () => computeSelectedItemsPayment(orderItems, splits, itemSelection, {
+      orderType: order?.orderType,
+      products,
+      serviceFeePercentage,
+      includeServiceFee: includeItemServiceFee,
+      maxRemaining: remaining,
+    }),
+    [orderItems, splits, itemSelection, order?.orderType, products, serviceFeePercentage, includeItemServiceFee, remaining],
+  );
+
   const getValidSplitAmount = () => {
     const amount = Math.round(parseBRLInput(subAmountStr) * 100) / 100;
     if (amount <= 0) {
@@ -216,10 +269,15 @@ export function CheckoutModal({
       toast.error(`O valor não pode ultrapassar o saldo de R$ ${fmt(remaining)}.`);
       return null;
     }
-    return Math.min(amount, remaining);
+    const clamped = Math.min(amount, remaining);
+    if (pendingItemPayment && Math.abs(clamped - pendingItemPayment.totalAmount) > 0.01) {
+      toast.error(`O valor informado difere dos itens selecionados (R$ ${fmt(pendingItemPayment.totalAmount)}). Ajuste o valor ou clique em "Pagar valor livre".`);
+      return null;
+    }
+    return clamped;
   };
 
-  // Handle global shortcuts for opening sub-modals (A, P, C, B, D, F) when in 'list' mode
+  // Handle global shortcuts for opening sub-modals (I, A, P, C, B, D, F) when in 'list' mode
   useEffect(() => {
     if (!open || activeSubModal !== 'list' || openCashModal) return;
 
@@ -228,7 +286,9 @@ export function CheckoutModal({
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement)?.tagName)) return;
 
       const key = e.key.toUpperCase();
-      if (key === 'A') openSubModal('dinheiro');
+      if (key === 'I' && hasUnpaidItems && remaining > 0) {
+        setActiveSubModal('items');
+      } else if (key === 'A') openSubModal('dinheiro');
       else if (key === 'P') openSubModal('pix');
       else if (key === 'C') openSubModal('cartao', 'credito');
       else if (key === 'B') openSubModal('cartao', 'debito');
@@ -238,7 +298,7 @@ export function CheckoutModal({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, activeSubModal, remaining, openCashModal]);
+  }, [open, activeSubModal, remaining, openCashModal, hasUnpaidItems, pendingItemPayment]);
 
   const isMobile = useIsMobile();
   // Tela cheia no mobile não é janela padrão: registra a própria camada de ESC.
@@ -251,11 +311,140 @@ export function CheckoutModal({
   // Open specific payment sub-modal
   const openSubModal = (modal: SubModalType, cardType?: 'credito' | 'debito' | 'refeicao') => {
     setActiveSubModal(modal);
-    setSubAmountStr(formatBRLInput(remaining));
-    setSubNotes('');
+    if (modal !== 'items') {
+      const targetAmount = pendingItemPayment ? pendingItemPayment.totalAmount : remaining;
+      setSubAmountStr(formatBRLInput(targetAmount));
+      setSubNotes('');
+    }
     if (cardType) setCardSubtype(cardType);
     if (modal === 'fiado') {
       setSelectedFiadoCustomerId(selectedCustomer || (customers[0]?.id || null));
+    }
+  };
+
+  const openItemsSelector = () => {
+    // Drop already paid items from selection before opening
+    setItemSelection(prev => {
+      const next: Record<string, number> = {};
+      for (const item of orderItems) {
+        const status = paidItemsMap[item.id];
+        if (!status || status.isFullyPaid) continue;
+        const current = prev[item.id] || 0;
+        if (current > 0) next[item.id] = Math.min(current, status.remainingQty);
+      }
+      return next;
+    });
+    setActiveSubModal('items');
+  };
+
+  const toggleItemSelection = (itemId: string) => {
+    const status = paidItemsMap[itemId];
+    if (!status || status.isFullyPaid) return;
+    setItemSelection(prev => {
+      const next = { ...prev };
+      if (next[itemId] > 0) {
+        delete next[itemId];
+      } else {
+        next[itemId] = 1;
+      }
+      return next;
+    });
+  };
+
+  const adjustItemSelectionQty = (itemId: string, delta: number) => {
+    const status = paidItemsMap[itemId];
+    if (!status || status.isFullyPaid) return;
+    setItemSelection(prev => {
+      const current = prev[itemId] || 0;
+      const updated = Math.min(status.remainingQty, Math.max(0, current + delta));
+      const next = { ...prev };
+      if (updated <= 0) delete next[itemId];
+      else next[itemId] = updated;
+      return next;
+    });
+  };
+
+  const selectAllRemainingItems = () => {
+    const next: Record<string, number> = {};
+    for (const item of orderItems) {
+      const status = paidItemsMap[item.id];
+      if (!status || status.isFullyPaid) continue;
+      next[item.id] = status.remainingQty;
+    }
+    setItemSelection(next);
+  };
+
+  const clearItemSelection = () => {
+    setItemSelection({});
+  };
+
+  const handleAdvanceFromItems = () => {
+    if (selectedPaymentCalc.allocations.length === 0 || selectedPaymentCalc.payableTotal <= 0) {
+      toast.error('Selecione pelo menos um item para avançar.');
+      return;
+    }
+    setPendingItemPayment({
+      paidItems: selectedPaymentCalc.allocations,
+      totalAmount: selectedPaymentCalc.payableTotal,
+      itemsSubtotal: selectedPaymentCalc.itemsSubtotal,
+      serviceFeeTotal: selectedPaymentCalc.serviceFeeTotal,
+      summaryText: selectedPaymentCalc.summaryText,
+    });
+    setActiveSubModal('list');
+    toast.success(`Itens somados: R$ ${fmt(selectedPaymentCalc.payableTotal)}. Escolha a forma de pagamento.`);
+  };
+
+  const clearPendingItemPayment = () => {
+    setPendingItemPayment(null);
+    setItemSelection({});
+    setSubAmountStr(formatBRLInput(remaining));
+  };
+
+  const buildSplitWithPendingItems = (
+    method: PaymentMethod,
+    amount: number,
+    baseNotes?: string,
+  ): PaymentSplit => {
+    const parts = [pendingItemPayment?.summaryText, baseNotes?.trim()].filter(Boolean);
+    return {
+      id: crypto.randomUUID(),
+      method,
+      amount,
+      ...(parts.length > 0 ? { notes: parts.join(' | ') } : {}),
+      ...(pendingItemPayment ? { paidItems: pendingItemPayment.paidItems } : {}),
+    };
+  };
+
+  const finalizeSplitAdded = () => {
+    if (pendingItemPayment) {
+      setPendingItemPayment(null);
+      setItemSelection({});
+    }
+    setActiveSubModal('list');
+  };
+
+  const handlePrintBillClick = async () => {
+    if (printingBill) return;
+    setPrintingBill(true);
+    try {
+      const billPayload: Order = {
+        ...order,
+        total: finalTotal,
+        paymentSplits: splits.length > 0 ? splits : undefined,
+        discount: discountAmount > 0 ? discountAmount : undefined,
+        discountType: discountAmount > 0 ? discountType : undefined,
+        serviceFee: serviceFeeAmount > 0 ? serviceFeeAmount : undefined,
+      };
+      const res = await printBill(billPayload);
+      if (res && res.ok === false) {
+        toast.error(res.reason || 'Não foi possível imprimir o cupom.');
+      } else {
+        toast.success('Cupom da conta enviado para impressão!');
+      }
+    } catch {
+      toast.error('Erro ao imprimir o cupom da conta.');
+    } finally {
+      setPrintingBill(false);
     }
   };
 
@@ -287,9 +476,9 @@ export function CheckoutModal({
       notesFormatted = details.join(' | ');
     }
 
-    setSplits(prev => [...prev, { id: crypto.randomUUID(), method, amount: amt, notes: notesFormatted || undefined }]);
+    setSplits(prev => [...prev, buildSplitWithPendingItems(method, amt, notesFormatted)]);
     toast.success(`Pagamento de R$ ${fmt(amt)} adicionado em ${method.toUpperCase()}`);
-    setActiveSubModal('list');
+    finalizeSplitAdded();
   };
 
   // Save Fiado Split
@@ -302,25 +491,25 @@ export function CheckoutModal({
     if (amt == null) return;
     const cust = customers.find(c => c.id === selectedFiadoCustomerId);
     setSelectedCustomer(selectedFiadoCustomerId);
-    setSplits(prev => [...prev, { id: crypto.randomUUID(), method: 'fiado', amount: amt, notes: `Cliente: ${cust?.name || ''}` }]);
+    setSplits(prev => [...prev, buildSplitWithPendingItems('fiado', amt, `Cliente: ${cust?.name || ''}`)]);
     toast.success(`Fiado no valor de R$ ${fmt(amt)} registrado para ${cust?.name || 'Cliente'}`);
-    setActiveSubModal('list');
+    finalizeSplitAdded();
   };
 
   // Save PIX Split
   const handleSavePixSplit = () => {
     const amt = getValidSplitAmount();
     if (amt == null) return;
-    setSplits(prev => [...prev, { id: crypto.randomUUID(), method: 'pix', amount: amt }]);
+    setSplits(prev => [...prev, buildSplitWithPendingItems('pix', amt)]);
     toast.success(`Pagamento Pix de R$ ${fmt(amt)} adicionado!`);
-    setActiveSubModal('list');
+    finalizeSplitAdded();
   };
 
   const removeSplit = (idx: number) => {
     setPendingRemoveSplitIdx(idx);
   };
 
-  const executeRemoveSplit = async (idx: number, reason?: string) => {
+  const executeRemoveSplit = async (idx: number, reason?: string, authorizedByPassword = false) => {
     const targetSplit = splits[idx];
     setSplits(prev => prev.filter((_, i) => i !== idx));
     if (targetSplit) {
@@ -336,8 +525,9 @@ export function CheckoutModal({
           metodo: targetSplit.method,
           valor: targetSplit.amount,
           observacoes: targetSplit.notes || null,
+          itens_pagos: targetSplit.paidItems || null,
           motivo: reason || 'Não informado',
-          autorizado_por_senha_mestra: reason !== MASTER_PASSWORD_NOT_CONFIGURED_REASON,
+          autorizado_por_senha_mestra: authorizedByPassword,
           executado_por: user?.name || user?.email,
         },
       });
@@ -434,6 +624,8 @@ export function CheckoutModal({
     setCashGiven('');
     setDiscountValue('');
     setAppliedCoupon(null);
+    setItemSelection({});
+    setPendingItemPayment(null);
     await onComplete(finalOrder);
     onClose();
   };
@@ -448,9 +640,237 @@ export function CheckoutModal({
     (c.phone && c.phone.includes(fiadoSearch))
   );
 
+  const renderPendingItemPaymentBanner = (mode: 'list' | 'sub') => {
+    if (!pendingItemPayment) return null;
+    return (
+      <div className="rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-xs text-foreground flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="font-bold flex items-center gap-1.5">
+            <ListChecks className="h-3.5 w-3.5 text-primary shrink-0" />
+            <span>
+              Pagando itens selecionados — <span className="text-primary">R$ {fmt(pendingItemPayment.totalAmount)}</span>
+            </span>
+          </div>
+          <p className="text-[11px] text-muted-foreground truncate">
+            {pendingItemPayment.summaryText}
+            {pendingItemPayment.serviceFeeTotal > 0 ? ` (+ Serviço R$ ${fmt(pendingItemPayment.serviceFeeTotal)})` : ''}
+            {mode === 'list' ? ' — Escolha a forma de pagamento abaixo.' : ''}
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Button type="button" variant="outline" size="sm" className="h-7 text-[11px]" onClick={() => setActiveSubModal('items')}>
+            Alterar itens
+          </Button>
+          <Button type="button" variant="ghost" size="sm" className="h-7 text-[11px] text-muted-foreground" onClick={clearPendingItemPayment}>
+            {mode === 'list' ? 'Cancelar' : 'Pagar valor livre'}
+          </Button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderItemsSelectorView = () => (
+    <div className="p-3 sm:p-5 max-w-3xl mx-auto space-y-3 bg-card text-card-foreground">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-border">
+        <div>
+          <h4 className="text-base font-extrabold text-foreground flex items-center gap-2">
+            <ListChecks className="h-4 w-4 text-primary" />
+            Pagar por Itens
+          </h4>
+          <p className="text-xs text-muted-foreground">
+            Selecione os itens que este cliente vai pagar agora. Itens já pagos ficam riscados.
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 text-xs"
+            onClick={selectAllRemainingItems}
+            disabled={!hasUnpaidItems}
+          >
+            Selecionar restantes
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 text-xs"
+            onClick={clearItemSelection}
+            disabled={selectedPaymentCalc.selectedUnitsCount === 0}
+          >
+            Limpar
+          </Button>
+        </div>
+      </div>
+
+      <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-0.5">
+        {orderItems.length === 0 ? (
+          <div className="py-8 text-center text-xs text-muted-foreground italic">
+            Nenhum item lançado neste pedido.
+          </div>
+        ) : (
+          orderItems.map(item => {
+            const status = paidItemsMap[item.id];
+            if (!status) return null;
+            const isPaid = status.isFullyPaid;
+            const isPartial = status.isPartiallyPaid;
+            const isWeighted = item.weight != null && Number(item.weight) > 0;
+            const selectedQty = !isPaid ? (itemSelection[item.id] || 0) : 0;
+            const isSelected = selectedQty > 0;
+            const lineQtyLabel = isWeighted ? formatWeightKg(item.weight!) : `${status.totalQty}x`;
+            const unitPreview = !isPaid && !isWeighted && status.totalQty > 0
+              ? status.itemTotal / status.totalQty
+              : status.itemTotal;
+
+            return (
+              <div
+                key={item.id}
+                onClick={() => { if (!isPaid) toggleItemSelection(item.id); }}
+                className={`border rounded-md p-3 transition-colors flex items-start gap-3 ${
+                  isPaid
+                    ? 'bg-muted/40 border-border/60 opacity-65 cursor-not-allowed'
+                    : isSelected
+                      ? 'bg-primary/10 border-primary cursor-pointer'
+                      : 'bg-background border-border hover:bg-muted/40 cursor-pointer'
+                }`}
+              >
+                <Checkbox
+                  checked={isPaid || isSelected}
+                  disabled={isPaid}
+                  onCheckedChange={() => { if (!isPaid) toggleItemSelection(item.id); }}
+                  onClick={e => e.stopPropagation()}
+                  className="mt-0.5 shrink-0"
+                />
+
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={`text-xs font-bold ${isPaid ? 'line-through text-muted-foreground' : 'text-foreground'}`}>
+                      {lineQtyLabel} {item.name}
+                    </span>
+                    {isPaid && (
+                      <Badge variant="outline" className="text-[10px] py-0 px-1.5 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-0.5">
+                        <CheckCircle2 className="h-2.5 w-2.5" /> Pago
+                      </Badge>
+                    )}
+                    {isPartial && (
+                      <Badge variant="outline" className="text-[10px] py-0 px-1.5 bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30">
+                        {status.paidQty}/{status.totalQty} pago
+                      </Badge>
+                    )}
+                  </div>
+                  <OrderItemDetails item={item} compact />
+                  <div className={`text-[11px] text-muted-foreground ${isPaid ? 'line-through' : ''}`}>
+                    {isWeighted
+                      ? `Total: R$ ${fmt(status.itemTotal)}`
+                      : `Unit: R$ ${fmt(unitPreview)} · Restante: ${status.remainingQty}/${status.totalQty} (R$ ${fmt(status.remainingAmount)})`}
+                  </div>
+                </div>
+
+                <div className="flex flex-col items-end gap-1.5 shrink-0">
+                  <span className={`text-xs font-extrabold ${isPaid ? 'line-through text-muted-foreground' : 'text-foreground'}`}>
+                    R$ {fmt(isPaid ? status.itemTotal : status.remainingAmount)}
+                  </span>
+
+                  {!isPaid && !isWeighted && status.remainingQty > 1 && isSelected && (
+                    <div
+                      className="flex items-center gap-1 border border-border rounded bg-card p-0.5"
+                      onClick={e => e.stopPropagation()}
+                    >
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6"
+                        onClick={() => adjustItemSelectionQty(item.id, -1)}
+                        title="Diminuir quantidade"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </Button>
+                      <span className="text-xs font-bold min-w-[20px] text-center">{selectedQty}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6"
+                        disabled={selectedQty >= status.remainingQty}
+                        onClick={() => adjustItemSelectionQty(item.id, 1)}
+                        title="Aumentar quantidade"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {isMesa && serviceFeePercentage > 0 && (
+        <label className="flex items-center justify-between gap-2 p-2.5 rounded-md border border-border bg-muted/30 text-xs cursor-pointer">
+          <span className="flex items-center gap-2 font-medium text-foreground">
+            <Checkbox
+              checked={includeItemServiceFee}
+              onCheckedChange={checked => setIncludeItemServiceFee(Boolean(checked))}
+            />
+            Incluir taxa de serviço ({serviceFeePercentage}%) nos itens selecionados
+          </span>
+          <span className="font-bold text-foreground shrink-0">
+            + R$ {fmt(selectedPaymentCalc.serviceFeeTotal)}
+          </span>
+        </label>
+      )}
+
+      <div className="rounded-md bg-muted/40 border border-border p-3 text-xs space-y-1">
+        <div className="flex justify-between text-muted-foreground">
+          <span>Itens selecionados ({selectedPaymentCalc.selectedUnitsCount}):</span>
+          <span className="font-semibold text-foreground">R$ {fmt(selectedPaymentCalc.itemsSubtotal)}</span>
+        </div>
+        {selectedPaymentCalc.serviceFeeTotal > 0 && (
+          <div className="flex justify-between text-muted-foreground">
+            <span>Taxa de serviço ({serviceFeePercentage}%):</span>
+            <span className="font-semibold text-foreground">R$ {fmt(selectedPaymentCalc.serviceFeeTotal)}</span>
+          </div>
+        )}
+        <div className="flex justify-between text-sm font-extrabold text-foreground border-t border-border pt-1.5 mt-1">
+          <span>Total desta cobrança:</span>
+          <span className="text-primary">R$ {fmt(selectedPaymentCalc.payableTotal)}</span>
+        </div>
+        {selectedPaymentCalc.cappedByRemaining && (
+          <p className="text-[11px] text-amber-600 dark:text-amber-400">
+            Valor ajustado ao saldo restante do pedido (R$ {fmt(remaining)}).
+          </p>
+        )}
+      </div>
+
+      <div className="flex justify-between items-center gap-2 pt-2 border-t border-border">
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => setActiveSubModal('list')}
+          className="h-10 px-4 text-xs font-bold"
+        >
+          <ChevronLeft className="h-4 w-4 mr-1" /> Voltar
+        </Button>
+        <Button
+          type="button"
+          onClick={handleAdvanceFromItems}
+          disabled={selectedPaymentCalc.allocations.length === 0 || selectedPaymentCalc.payableTotal <= 0}
+          className="h-10 px-5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+        >
+          <Check className="h-4 w-4 mr-1" /> Avançar para Pagamento — R$ {fmt(selectedPaymentCalc.payableTotal)}
+        </Button>
+      </div>
+    </div>
+  );
+
   // Fiado view shared by desktop and mobile (responsive: cards on small screens, table on md+)
   const renderFiadoView = () => (
     <div className="p-4 sm:p-6 max-w-4xl mx-auto space-y-4 bg-card text-card-foreground">
+      {renderPendingItemPaymentBanner('sub')}
 
       {/* Fiado Header Bar */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pb-3 border-b border-border">
@@ -635,9 +1055,9 @@ export function CheckoutModal({
         valor: targetRemoveSplit?.amount,
       }}
       confirmButtonLabel="Confirmar Exclusão do Pagamento"
-      onAuthorized={async ({ reason }) => {
+      onAuthorized={async ({ reason, authorizedByPassword }) => {
         if (pendingRemoveSplitIdx !== null) {
-          await executeRemoveSplit(pendingRemoveSplitIdx, reason);
+          await executeRemoveSplit(pendingRemoveSplitIdx, reason, authorizedByPassword);
         }
         setPendingRemoveSplitIdx(null);
       }}
@@ -849,13 +1269,19 @@ export function CheckoutModal({
               </AlertDescription>
             </Alert>
           )}
-          {activeSubModal === 'fiado' ? (
+          {activeSubModal === 'items' ? (
+            renderItemsSelectorView()
+          ) : activeSubModal === 'fiado' ? (
             renderFiadoView()
           ) : activeSubModal === 'pix' ? (
-            <PixPaymentView value={subAmountStr} remaining={remaining} onValueChange={setSubAmountStr}
-              onBack={() => setActiveSubModal('list')} onConfirm={handleSavePixSplit} />
+            <div className="space-y-3">
+              {renderPendingItemPaymentBanner('sub')}
+              <PixPaymentView value={subAmountStr} remaining={remaining} onValueChange={setSubAmountStr}
+                onBack={() => setActiveSubModal('list')} onConfirm={handleSavePixSplit} />
+            </div>
           ) : activeSubModal !== 'list' ? (
             <div className="space-y-4">
+              {renderPendingItemPaymentBanner('sub')}
               <div className="border border-border bg-card p-4 rounded-md space-y-3">
                 <div>
                   <h3 className="font-bold text-foreground">
@@ -932,15 +1358,37 @@ export function CheckoutModal({
             </div>
           ) : (
             <div className="space-y-1">
-              {splits.map((s, idx) => (
-                <div key={idx} className="bg-muted p-2 rounded text-xs flex justify-between items-center">
-                  <span>{s.method.toUpperCase()} - R$ {fmt(s.amount)}</span>
-                  <button onClick={() => removeSplit(idx)} className="text-destructive p-1" title="Excluir pagamento (Senha Mestra)">
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
+              {splits.map((s, idx) => {
+                const itemsLabel = formatPaidItemsLabel(s.paidItems);
+                return (
+                  <div key={idx} className="bg-muted p-2 rounded text-xs flex justify-between items-center gap-2">
+                    <div className="min-w-0">
+                      <span className="font-bold">{s.method.toUpperCase()} - R$ {fmt(s.amount)}</span>
+                      {itemsLabel && <p className="text-[10px] text-muted-foreground truncate">{itemsLabel}</p>}
+                    </div>
+                    <button onClick={() => removeSplit(idx)} className="text-destructive p-1 shrink-0" title="Excluir pagamento (Senha Mestra)">
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
+          )}
+
+          {renderPendingItemPaymentBanner('list')}
+
+          {/* Pay by Individual Items Button */}
+          {orderItems.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={openItemsSelector}
+              disabled={!hasUnpaidItems || remaining <= 0}
+              className="w-full h-11 text-xs font-bold border-primary/50 bg-primary/5 hover:bg-primary/10 text-foreground flex items-center justify-center gap-2"
+            >
+              <ListChecks className="h-4 w-4 text-primary" />
+              {!hasUnpaidItems || remaining <= 0 ? 'Todos os itens pagos' : 'Pagar por Itens Individuais'}
+            </Button>
           )}
 
           {/* Payment Method Grid 3x2 (Anexo 5) */}
@@ -1098,6 +1546,34 @@ export function CheckoutModal({
                   Adicionar Pagamento
                 </span>
 
+                {orderItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={openItemsSelector}
+                    disabled={!hasUnpaidItems || remaining <= 0}
+                    className={`w-full flex items-center gap-3 p-3 rounded-md border transition-all shadow-xs text-left mb-1 ${
+                      !hasUnpaidItems || remaining <= 0
+                        ? 'border-border/60 bg-muted/40 text-muted-foreground cursor-not-allowed opacity-70'
+                        : 'border-primary/50 bg-primary/10 hover:bg-primary/15 text-foreground active:scale-[0.99]'
+                    }`}
+                  >
+                    <div className="p-2 rounded bg-primary text-primary-foreground shrink-0">
+                      <ListChecks className="h-4 w-4" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <span className="text-xs font-bold block">
+                        <strong className="font-black text-primary mr-1 text-sm">[I]</strong> Pagar por Itens
+                      </span>
+                      <span className="text-[11px] text-muted-foreground block truncate">
+                        {!hasUnpaidItems || remaining <= 0 ? 'Todos os itens pagos' : 'Escolher itens individuais'}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-primary font-semibold">
+                      {!hasUnpaidItems || remaining <= 0 ? '' : 'Abrir >'}
+                    </span>
+                  </button>
+                )}
+
                 <div className="space-y-1.5">
                   {paymentMethodsConfig.map(m => {
                     const Icon = m.icon;
@@ -1126,6 +1602,7 @@ export function CheckoutModal({
               {/* Right Column: Resumo dos Totais & Splits List */}
               <div className="md:col-span-7 p-4 flex flex-col justify-between overflow-y-auto">
                 <div className="space-y-4">
+                  {renderPendingItemPaymentBanner('list')}
                   
                   {/* Accordion Card: A Pagar / Resumo dos Totais */}
                   <div className="border border-border rounded-md overflow-hidden bg-card shadow-xs">
@@ -1169,33 +1646,99 @@ export function CheckoutModal({
                     )}
                   </div>
 
+                  {/* Accordion Card: Itens do Pedido (with paid status) */}
+                  {orderItems.length > 0 && (
+                    <div className="border border-border rounded-md overflow-hidden bg-card shadow-xs">
+                      <button
+                        type="button"
+                        onClick={() => setItemsAccordionOpen(!itemsAccordionOpen)}
+                        className="w-full px-3 py-2 bg-muted/40 flex items-center justify-between border-b border-border text-xs font-bold text-foreground hover:bg-muted/60 transition-colors"
+                      >
+                        <span className="flex items-center gap-1.5">
+                          {itemsAccordionOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
+                          Itens do Pedido ({orderItems.length})
+                        </span>
+                        {hasUnpaidItems && remaining > 0 && (
+                          <span
+                            onClick={e => { e.stopPropagation(); openItemsSelector(); }}
+                            className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                          >
+                            Selecionar p/ pagar
+                          </span>
+                        )}
+                      </button>
+
+                      {itemsAccordionOpen && (
+                        <div className="divide-y divide-border/60 max-h-40 overflow-y-auto text-xs">
+                          {orderItems.map(item => {
+                            const status = paidItemsMap[item.id];
+                            const isPaid = status?.isFullyPaid;
+                            const isPartial = status?.isPartiallyPaid;
+                            const qtyLabel = item.weight ? formatWeightKg(item.weight) : `${item.quantity}x`;
+                            return (
+                              <div
+                                key={item.id}
+                                className={`px-3 py-1.5 flex items-center justify-between gap-2 ${isPaid ? 'bg-muted/30 opacity-70' : ''}`}
+                              >
+                                <div className="min-w-0 flex items-center gap-1.5">
+                                  <span className={`truncate ${isPaid ? 'line-through text-muted-foreground' : 'text-foreground font-medium'}`}>
+                                    {qtyLabel} {item.name}
+                                  </span>
+                                  {isPaid && (
+                                    <span className="text-[10px] font-bold px-1.5 py-0 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 shrink-0">
+                                      Pago
+                                    </span>
+                                  )}
+                                  {isPartial && (
+                                    <span className="text-[10px] font-bold px-1.5 py-0 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 shrink-0">
+                                      {status.paidQty}/{status.totalQty} pago
+                                    </span>
+                                  )}
+                                </div>
+                                <span className={`font-semibold shrink-0 ${isPaid ? 'line-through text-muted-foreground' : 'text-foreground'}`}>
+                                  R$ {fmt(status?.itemTotal ?? item.subtotal)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Splits List (Added Payments) */}
                   {splits.length > 0 && (
                     <div className="space-y-2">
                       <span className="text-xs font-bold text-foreground block">Pagamentos Lançados</span>
                       <div className="space-y-1.5">
-                        {splits.map((s, i) => (
-                          <div key={i} className="flex items-center justify-between p-2.5 bg-muted/40 border border-border rounded-md text-xs">
-                            <div className="flex items-center gap-2">
-                              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                              <div>
-                                <span className="font-bold text-foreground uppercase">{s.method}</span>
-                                {s.notes && <p className="text-[10px] text-muted-foreground">{s.notes}</p>}
+                        {splits.map((s, i) => {
+                          const itemsLabel = formatPaidItemsLabel(s.paidItems);
+                          return (
+                            <div key={i} className="flex items-center justify-between p-2.5 bg-muted/40 border border-border rounded-md text-xs">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
+                                <div className="min-w-0">
+                                  <span className="font-bold text-foreground uppercase">{s.method}</span>
+                                  {itemsLabel && <p className="text-[10px] text-primary font-medium truncate">{itemsLabel}</p>}
+                                  {s.notes && s.notes !== `Itens: ${itemsLabel}` && (
+                                    <p className="text-[10px] text-muted-foreground truncate">{s.notes}</p>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-3 shrink-0">
+                                <span className="font-bold text-foreground text-sm">R$ {fmt(s.amount)}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => removeSplit(i)}
+                                  className="text-muted-foreground hover:text-destructive p-1 rounded hover:bg-muted"
+                                  title="Remover pagamento"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
                               </div>
                             </div>
-                            <div className="flex items-center gap-3">
-                              <span className="font-bold text-foreground text-sm">R$ {fmt(s.amount)}</span>
-                              <button
-                                type="button"
-                                onClick={() => removeSplit(i)}
-                                className="text-muted-foreground hover:text-destructive p-1 rounded hover:bg-muted"
-                                title="Remover pagamento"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -1241,9 +1784,13 @@ export function CheckoutModal({
             </div>
           )}
 
+          {/* VIEW: Pagar por Itens */}
+          {activeSubModal === 'items' && renderItemsSelectorView()}
+
           {/* VIEW 2: Dinheiro Sub-Modal (Matching Anexo Image 1) */}
           {activeSubModal === 'dinheiro' && (
             <div className="p-6 max-w-lg mx-auto space-y-5 bg-card text-card-foreground">
+              {renderPendingItemPaymentBanner('sub')}
               <div className="text-center space-y-1">
                 <h4 className="text-lg font-extrabold text-foreground">Pagamento em Dinheiro</h4>
                 <p className="text-xs text-muted-foreground">Informe o valor pago ou utilize os atalhos rápidos</p>
@@ -1339,7 +1886,8 @@ export function CheckoutModal({
 
           {/* VIEW 3: Cartão Sub-Modal (Matching Anexo Image 2) */}
           {activeSubModal === 'cartao' && (
-            <div className="p-6 max-w-3xl mx-auto bg-card text-card-foreground">
+            <div className="p-6 max-w-3xl mx-auto bg-card text-card-foreground space-y-4">
+              {renderPendingItemPaymentBanner('sub')}
               <div className="text-center space-y-1 mb-5">
                 <h4 className="text-lg font-extrabold text-foreground uppercase">
                   Pagamento Cartão ({cardSubtype})
@@ -1498,8 +2046,11 @@ export function CheckoutModal({
 
           {/* PIX: same amount entry on desktop and mobile */}
           {activeSubModal === 'pix' && (
-            <PixPaymentView value={subAmountStr} remaining={remaining} onValueChange={setSubAmountStr}
-              onBack={() => setActiveSubModal('list')} onConfirm={handleSavePixSplit} />
+            <div className="p-4 sm:p-6 max-w-lg mx-auto space-y-4">
+              {renderPendingItemPaymentBanner('sub')}
+              <PixPaymentView value={subAmountStr} remaining={remaining} onValueChange={setSubAmountStr}
+                onBack={() => setActiveSubModal('list')} onConfirm={handleSavePixSplit} />
+            </div>
           )}
 
         </div>
@@ -1522,10 +2073,11 @@ export function CheckoutModal({
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => toast.success('Imprimindo cupom de recibo...')}
+                onClick={handlePrintBillClick}
+                disabled={printingBill}
                 className="bg-card hover:bg-muted border-border text-foreground h-9 text-xs gap-1.5 font-semibold"
               >
-                <Printer className="h-3.5 w-3.5" /> Imprimir Cupom
+                <Printer className="h-3.5 w-3.5" /> {printingBill ? 'Imprimindo...' : 'Imprimir Cupom'}
               </Button>
             </div>
 

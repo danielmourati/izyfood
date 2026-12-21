@@ -101,7 +101,8 @@ function splitReceiptChunksByCut(bytes: Uint8Array): Uint8Array[] {
 
 function singleReceiptHtml(bytes: Uint8Array, columns: number, extraClass = ''): string {
   const lines = receiptLines(bytes).map(line => {
-    const className = `receipt-line${line.double ? ' receipt-double' : ''}${line.bold ? ' receipt-bold' : ''}`;
+    const isPaidStrikethrough = line.text.includes('[PAGO]');
+    const className = `receipt-line${line.double ? ' receipt-double' : ''}${line.bold ? ' receipt-bold' : ''}${isPaidStrikethrough ? ' receipt-strikethrough' : ''}`;
     return `<div class="${className}" style="text-align:${line.align}">${escapeHtml(line.text) || '&#8203;'}</div>`;
   }).join('');
   return `<div class="thermal-receipt${extraClass}" style="--receipt-columns:${columns}">${lines}</div>`;
@@ -126,6 +127,7 @@ export const RECEIPT_HTML_STYLES = `
   .thermal-receipt .receipt-line { white-space: pre; min-height: 1.15em; margin: 0; padding: 0; }
   .thermal-receipt .receipt-bold { font-weight: 700; }
   .thermal-receipt .receipt-double { font-size: 2em; line-height: 1.15; }
+  .thermal-receipt .receipt-strikethrough { text-decoration: line-through; opacity: 0.72; }
   .receipt-cut-ticket { page-break-after: always; }
   .receipt-cut-divider { text-align: center; font-family: monospace; font-size: 10px; color: #888; margin: 10px 0; border-top: 1px dashed #aaa; padding-top: 4px; }
 `;

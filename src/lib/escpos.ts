@@ -4,6 +4,8 @@
  */
 
 import { wrapReceiptText } from '@/lib/receipt-layout';
+import { getOrderPaidTotal, getPaidItemsMap } from '@/lib/item-payments';
+import type { PaidItemAllocation } from '@/types';
 import { supabase } from '@/integrations/supabase/client';
 import { getOrderAttendantName, getOrderItemCustomizationGroups, formatCustomizationLine, getOrderItemNoteLines } from '@/lib/utils';
 import {
@@ -269,6 +271,7 @@ export function getItemNoteLines(item: { notes?: string; selectedNotes?: string[
 }
 
 interface OrderItem {
+  id?: string;
   name: string;
   addedByName?: string;
   quantity: number;
@@ -298,7 +301,7 @@ interface OrderData {
 
 interface BillData extends OrderData {
   paymentMethod?: string;
-  paymentSplits?: { method: string; amount: number }[];
+  paymentSplits?: { method: string; amount: number; paidItems?: PaidItemAllocation[]; notes?: string }[];
   discount?: number;
   discountType?: string;
   serviceFee?: number;
@@ -649,9 +652,27 @@ function buildBillReceiptImpl(bill: BillData, paperWidth: number, ps: PrintSetti
   parts.push(lineOf('-', cols));
 
   // Items with price — each item as a rowWrap() so long names break into multiple lines.
+  const paidMap = getPaidItemsMap(
+    (bill.items || []).map(it => ({
+      id: it.id || '',
+      quantity: it.quantity,
+      weight: it.weight,
+      price: it.price,
+      subtotal: it.subtotal,
+    })),
+    bill.paymentSplits,
+  );
   for (const item of bill.items) {
     const qty = item.weight ? `${item.weight.toFixed(3)}kg` : `${item.quantity}x`;
-    parts.push(CMD_BOLD_ON, textOnlyWrap(`${qty} ${item.name}`, cols), CMD_BOLD_OFF);
+    const paidStatus = item.id ? paidMap[item.id] : undefined;
+    const isPaid = Boolean(paidStatus?.isFullyPaid);
+    const isPartial = Boolean(paidStatus?.isPartiallyPaid);
+    const titleText = isPaid
+      ? `[PAGO] ${qty} ${item.name}`
+      : isPartial
+        ? `${qty} ${item.name} [${paidStatus!.paidQty}/${paidStatus!.totalQty} PAGO]`
+        : `${qty} ${item.name}`;
+    parts.push(CMD_BOLD_ON, textOnlyWrap(titleText, cols), CMD_BOLD_OFF);
     for (const group of getOrderItemCustomizationGroups(item)) {
       parts.push(CMD_BOLD_ON, textOnlyWrap(`  ${group.title}`, cols), CMD_BOLD_OFF);
       for (const additional of group.items) {
@@ -661,10 +682,12 @@ function buildBillReceiptImpl(bill: BillData, paperWidth: number, ps: PrintSetti
       }
     }
     const itemTotal = item.subtotal ?? item.price * (item.weight ?? item.quantity);
-    const values = `Unit: ${fmtBRL(item.price)}  Total: ${fmtBRL(itemTotal)}`;
+    const values = isPaid
+      ? `Unit: ${fmtBRL(item.price)}  Total: ${fmtBRL(itemTotal)} [PAGO]`
+      : `Unit: ${fmtBRL(item.price)}  Total: ${fmtBRL(itemTotal)}`;
     parts.push(CMD_BOLD_ON);
     if (values.length <= cols) parts.push(text(values + '\n'));
-    else parts.push(row('Unit:', fmtBRL(item.price), cols), row('Total:', fmtBRL(itemTotal), cols));
+    else parts.push(row('Unit:', fmtBRL(item.price), cols), row(isPaid ? 'Total [PAGO]:' : 'Total:', fmtBRL(itemTotal), cols));
     parts.push(CMD_BOLD_OFF, lineOf('-', cols));
   }
   if (bill.items.length === 0) parts.push(lineOf('-', cols));
@@ -709,6 +732,12 @@ function buildBillReceiptImpl(bill: BillData, paperWidth: number, ps: PrintSetti
       for (const s of bill.paymentSplits) {
         const methodLabel = paymentLabels[s.method] || s.method;
         parts.push(row(methodLabel, fmtBRL(s.amount), cols));
+      }
+      const totalPaid = getOrderPaidTotal(bill.paymentSplits);
+      const remainingVal = Math.max(0, Math.round((totalBilled - totalPaid) * 100) / 100);
+      if (totalPaid > 0 && remainingVal > 0.005) {
+        parts.push(row('(-) JA PAGO:', fmtBRL(totalPaid), cols));
+        parts.push(CMD_BOLD_ON, row('(=) FALTA PAGAR:', fmtBRL(remainingVal), cols), CMD_BOLD_OFF);
       }
     } else if (bill.paymentMethod) {
       const methodLabel = paymentLabels[bill.paymentMethod] || bill.paymentMethod;

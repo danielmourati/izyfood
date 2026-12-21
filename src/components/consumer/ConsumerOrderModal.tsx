@@ -7,8 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
-import { Search, Plus, Printer, CreditCard, User, Menu, ChevronLeft, Trash2, Edit3, X, Lock, Send, RefreshCw, AlertTriangle, Check, ListChecks, LockKeyhole, Clock } from 'lucide-react';
-import { Order, OrderItem, OrderType, Product, ProductCategory, SelectedComplement, TableInfo } from '@/types';
+import { Search, Plus, Printer, CreditCard, User, Menu, ChevronLeft, Trash2, Edit3, X, Lock, Send, RefreshCw, AlertTriangle, Check, CheckCircle2, ListChecks, LockKeyhole, Clock } from 'lucide-react';
+import { Order, OrderItem, OrderType, PaymentSplit, Product, ProductCategory, SelectedComplement, TableInfo } from '@/types';
 import { useStore } from '@/contexts/StoreContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -44,6 +44,7 @@ import { MasterPasswordConfirmModal } from '@/components/MasterPasswordConfirmMo
 import { TransferItemsModal } from '@/components/TransferItemsModal';
 import { isTableOccupiedError, tableMoveErrorMessage } from '@/lib/transfer-items';
 import { getFlavorLimitState } from '@/lib/flavor-limits';
+import { getOrderPaidTotal, getPaidItemsMap } from '@/lib/item-payments';
 import {
   isNetworkLikeError,
   OFFLINE_ITEMS_PRESERVED_MESSAGE,
@@ -239,20 +240,22 @@ export function ConsumerOrderModal({
     const remoteLocked = remote.isLocked === true || remote.status === 'segurado';
     const responsibleChanged = remote.openedBy !== currentOrder.openedBy
       || remote.openedByName !== currentOrder.openedByName;
+    const splitsChanged = JSON.stringify(remote.paymentSplits ?? null) !== JSON.stringify(currentOrder.paymentSplits ?? null);
     if (remoteLocked !== isLocked) setIsLocked(remoteLocked);
-    if (remoteLocked !== isLocked || responsibleChanged) {
+    if (remoteLocked !== isLocked || responsibleChanged || splitsChanged) {
       setCurrentOrder(prev => (prev ? {
         ...prev,
         isLocked: remoteLocked,
         status: remote.status,
         openedBy: remote.openedBy || prev.openedBy,
         openedByName: remote.openedByName || prev.openedByName,
+        ...(splitsChanged ? { paymentSplits: remote.paymentSplits } : {}),
       } : prev));
     }
     if (usesDurableOrderOutbox(user?.tenantSlug) && JSON.stringify(remote.items) !== JSON.stringify(currentOrder.items)) {
       setCurrentOrder(prev => prev ? { ...prev, items: remote.items, total: remote.total } : prev);
     }
-  }, [open, storeOrders, currentOrder?.id, currentOrder?.openedBy, currentOrder?.openedByName, isLocked, user?.tenantSlug]);
+  }, [open, storeOrders, currentOrder?.id, currentOrder?.openedBy, currentOrder?.openedByName, currentOrder?.paymentSplits, isLocked, user?.tenantSlug]);
 
 
 
@@ -261,6 +264,15 @@ export function ConsumerOrderModal({
   const serviceFeePct = storeSettings?.serviceFeePercentage ?? 0;
   const serviceFeeAmount = computeServiceFee({ orderType: currentOrder?.orderType, items }, products, serviceFeePct);
   const totalWithFee = totalAmount + serviceFeeAmount;
+  const paidItemsMap = useMemo(
+    () => getPaidItemsMap(items, currentOrder?.paymentSplits),
+    [items, currentOrder?.paymentSplits],
+  );
+  const totalPaid = useMemo(
+    () => getOrderPaidTotal(currentOrder?.paymentSplits),
+    [currentOrder?.paymentSplits],
+  );
+  const remainingToPay = Math.max(0, Math.round((totalWithFee - totalPaid) * 100) / 100);
 
   // Unsent items tracking: hasNewUnsentItems is true ONLY when there is at least 1 unprinted item launched
   const hasNewUnsentItems = items.length > 0 && items.some(i => !i.printed);
@@ -851,6 +863,10 @@ export function ConsumerOrderModal({
 
   // Edit existing item customization
   const handleEditItemCustomization = (item: OrderItem) => {
+    if (paidItemsMap[item.id]?.isFullyPaid) {
+      toast.error('Este item já foi pago. Estorne o pagamento parcial em PAGAMENTO para editá-lo.');
+      return;
+    }
     const catalogProd = products.find(p => p.id === item.productId) || {
       id: item.productId,
       name: item.name,
@@ -896,6 +912,12 @@ export function ConsumerOrderModal({
     let updatedItems: OrderItem[];
 
     if (editingItem) {
+      const paidStatus = paidItemsMap[editingItem.id];
+      const nextQty = isWeightedPayload ? 1 : payload.quantity;
+      if (paidStatus && paidStatus.paidQty > 0 && nextQty < paidStatus.paidQty) {
+        toast.error(`Não é possível reduzir a quantidade abaixo das ${paidStatus.paidQty} unidade(s) já paga(s). Estorne o pagamento parcial primeiro.`);
+        return;
+      }
       updatedItems = items.map(i => {
         if (i.id === editingItem.id) {
           return {
@@ -1054,6 +1076,11 @@ export function ConsumerOrderModal({
   const handleRemoveItem = (id: string) => {
     const item = items.find(i => i.id === id);
     if (!item) return;
+    const paidStatus = paidItemsMap[id];
+    if (paidStatus && paidStatus.paidQty > 0) {
+      toast.error('Este item já possui pagamento registrado. Estorne o pagamento parcial em PAGAMENTO antes de removê-lo.');
+      return;
+    }
     if (!requiresMasterPasswordForDeletion([item])) {
       doRemoveItem(id, UNSENT_DELETION_REASON);
       return;
@@ -1652,11 +1679,25 @@ export function ConsumerOrderModal({
                     Nenhum item adicionado ao pedido.
                   </div>
                 ) : (
-                  items.map(item => (
-                    <div key={item.id} className="bg-white border border-[#e8e4dc] p-2.5 rounded-lg shadow-xs flex justify-between items-start gap-2 text-xs">
+                  items.map(item => {
+                    const paidStatus = paidItemsMap[item.id];
+                    const isPaid = Boolean(paidStatus?.isFullyPaid);
+                    const isPartialPaid = Boolean(paidStatus?.isPartiallyPaid);
+                    return (
+                    <div key={item.id} className={`${isPaid ? 'bg-muted/40 opacity-75' : 'bg-white'} border border-[#e8e4dc] p-2.5 rounded-lg shadow-xs flex justify-between items-start gap-2 text-xs`}>
                       <div className="min-w-0 flex-1">
-                        <div className="font-bold text-[#3e2b20] flex items-center gap-1.5">
-                          <span>{item.name}</span>
+                        <div className="font-bold text-[#3e2b20] flex flex-wrap items-center gap-1.5">
+                          <span className={isPaid ? 'line-through text-muted-foreground' : ''}>{item.name}</span>
+                          {isPaid && (
+                            <span className="inline-flex items-center gap-0.5 text-[9px] bg-emerald-500/15 text-emerald-700 border border-emerald-500/30 px-1 py-0.2 rounded font-bold">
+                              <CheckCircle2 className="h-2.5 w-2.5 text-emerald-600" /> Pago
+                            </span>
+                          )}
+                          {isPartialPaid && (
+                            <span className="inline-flex items-center gap-0.5 text-[9px] bg-amber-500/15 text-amber-700 border border-amber-500/30 px-1 py-0.2 rounded font-bold">
+                              {paidStatus.paidQty}/{paidStatus.totalQty} pago
+                            </span>
+                          )}
                           {offlineFirstEnabled && pendingPrintItemIds.includes(item.id) ? (
                             <span
                               title="Na fila de espera para impressão — será enviado automaticamente ao reconectar"
@@ -1674,7 +1715,7 @@ export function ConsumerOrderModal({
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-muted-foreground">
+                        <div className={`text-[11px] text-muted-foreground ${isPaid ? 'line-through' : ''}`}>
                           {item.weight
                             ? `${formatWeightKg(item.weight)} × R$ ${fmt(item.price)}/kg`
                             : `${item.quantity}x R$ ${fmt(item.price)}`}
@@ -1687,13 +1728,14 @@ export function ConsumerOrderModal({
                         )}
                       </div>
                       <div className="flex items-center gap-3">
-                        <span className="font-extrabold text-[#3e2b20]">R$ {fmt(item.subtotal)}</span>
+                        <span className={`font-extrabold ${isPaid ? 'line-through text-muted-foreground' : 'text-[#3e2b20]'}`}>R$ {fmt(item.subtotal)}</span>
                         <button onClick={() => handleRemoveItem(item.id)} className="text-destructive p-1" title="Excluir item (Senha Mestra)">
                           <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
                     </div>
-                  ))
+                    );
+                  })
                 )}
 
                 {/* Yellow Summary Box matching Anexo 4 */}
@@ -1712,6 +1754,18 @@ export function ConsumerOrderModal({
                     <span>(=) Total</span>
                     <span>R$ {fmt(totalWithFee)}</span>
                   </div>
+                  {totalPaid > 0 && (
+                    <>
+                      <div className="flex justify-between text-emerald-700">
+                        <span>(-) Já Pago</span>
+                        <span>- R$ {fmt(totalPaid)}</span>
+                      </div>
+                      <div className="flex justify-between text-sm border-t border-[#ffe099] pt-1 mt-1 text-[#3a2500]">
+                        <span>(=) Falta Pagar</span>
+                        <span>R$ {fmt(remainingToPay)}</span>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -1826,6 +1880,9 @@ export function ConsumerOrderModal({
               open={checkoutOpen}
               onClose={() => setCheckoutOpen(false)}
               order={currentOrder}
+              onSplitsChange={(nextSplits: PaymentSplit[]) => {
+                setCurrentOrder(prev => prev ? { ...prev, paymentSplits: nextSplits.length > 0 ? nextSplits : undefined } : prev);
+              }}
               onComplete={() => {
                 setCheckoutOpen(false);
                 onClose();
@@ -2274,14 +2331,28 @@ export function ConsumerOrderModal({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/60 text-foreground">
-                      {filteredItems.map(item => (
-                        <tr key={item.id} className="hover:bg-muted/30 transition-colors">
-                          <td className="py-3 px-3 text-center font-bold text-primary whitespace-nowrap">
+                      {filteredItems.map(item => {
+                        const paidStatus = paidItemsMap[item.id];
+                        const isPaid = Boolean(paidStatus?.isFullyPaid);
+                        const isPartialPaid = Boolean(paidStatus?.isPartiallyPaid);
+                        return (
+                        <tr key={item.id} className={`transition-colors ${isPaid ? 'bg-muted/30 opacity-75' : 'hover:bg-muted/30'}`}>
+                          <td className={`py-3 px-3 text-center font-bold whitespace-nowrap ${isPaid ? 'line-through text-muted-foreground' : 'text-primary'}`}>
                             {item.weight ? formatWeightKg(item.weight) : `${item.quantity}x`}
                           </td>
                           <td className="py-3 px-3">
-                            <div className="font-bold text-foreground text-sm flex items-center gap-1.5">
-                              <span>{item.name}</span>
+                            <div className="font-bold text-foreground text-sm flex flex-wrap items-center gap-1.5">
+                              <span className={isPaid ? 'line-through text-muted-foreground' : ''}>{item.name}</span>
+                              {isPaid && (
+                                <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded font-bold shadow-2xs">
+                                  <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400" /> Pago
+                                </span>
+                              )}
+                              {isPartialPaid && (
+                                <span className="inline-flex items-center gap-1 text-[10px] bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 px-1.5 py-0.5 rounded font-bold shadow-2xs">
+                                  {paidStatus.paidQty}/{paidStatus.totalQty} pago
+                                </span>
+                              )}
                               {offlineFirstEnabled && pendingPrintItemIds.includes(item.id) ? (
                                 <span
                                   title="Na fila de espera para impressão — será enviado automaticamente ao reconectar"
@@ -2307,10 +2378,10 @@ export function ConsumerOrderModal({
                               </div>
                             )}
                           </td>
-                          <td className="py-3 px-3 text-right font-medium text-muted-foreground whitespace-nowrap">
+                          <td className={`py-3 px-3 text-right font-medium text-muted-foreground whitespace-nowrap ${isPaid ? 'line-through' : ''}`}>
                             R$ {fmt(item.price)}{item.weight ? '/kg' : ''}
                           </td>
-                          <td className="py-3 px-3 text-right font-bold text-emerald-600 dark:text-emerald-400">
+                          <td className={`py-3 px-3 text-right font-bold ${isPaid ? 'line-through text-muted-foreground' : 'text-emerald-600 dark:text-emerald-400'}`}>
                             R$ {fmt(item.subtotal)}
                           </td>
 
@@ -2336,7 +2407,8 @@ export function ConsumerOrderModal({
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}
@@ -2356,6 +2428,13 @@ export function ConsumerOrderModal({
                   <span className="text-xs text-muted-foreground block font-medium">TOTAL DO PEDIDO</span>
                   <span className="text-2xl font-extrabold text-foreground">R$ {fmt(totalWithFee)}</span>
                   {serviceFeeAmount > 0 && <span className="text-xs text-muted-foreground block">inclui serviço {serviceFeePct}% (R$ {fmt(serviceFeeAmount)})</span>}
+                  {totalPaid > 0 && (
+                    <span className="text-xs font-bold block mt-0.5">
+                      <span className="text-emerald-600 dark:text-emerald-400">Já pago: R$ {fmt(totalPaid)}</span>
+                      <span className="text-muted-foreground"> · </span>
+                      <span className="text-foreground">Falta pagar: R$ {fmt(remainingToPay)}</span>
+                    </span>
+                  )}
                 </div>
 
                 {/* Main Action Buttons */}
@@ -2918,6 +2997,9 @@ export function ConsumerOrderModal({
         open={checkoutOpen}
         onClose={() => setCheckoutOpen(false)}
         order={currentOrder}
+        onSplitsChange={(nextSplits: PaymentSplit[]) => {
+          setCurrentOrder(prev => prev ? { ...prev, paymentSplits: nextSplits.length > 0 ? nextSplits : undefined } : prev);
+        }}
         onComplete={() => {
           setCheckoutOpen(false);
           onClose();
