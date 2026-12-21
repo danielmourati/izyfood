@@ -15,6 +15,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { CategoryFormModal } from '@/components/CategoryFormModal';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -145,6 +146,7 @@ const Produtos = () => {
   const [newSupplierOpen, setNewSupplierOpen] = useState(false);
   const [supplierForm, setSupplierForm] = useState({ name: '', contact: '' });
   const [supplierSaving, setSupplierSaving] = useState(false);
+  const [newCategoryModalOpen, setNewCategoryModalOpen] = useState(false);
 
   // Foco automático no nome ao abrir o diálogo
   useEffect(() => {
@@ -591,7 +593,7 @@ const Produtos = () => {
               placeholder="Buscar por nome, código ou descrição..."
               value={search}
               onChange={e => setSearch(e.target.value)}
-              className="pl-9 pr-9 w-full"
+              className="pl-9 pr-9 w-full bg-white dark:bg-card"
             />
             {search && (
               <button
@@ -992,13 +994,10 @@ const Produtos = () => {
                         <Label htmlFor="prod-cat">Categoria *</Label>
                         <button
                           type="button"
-                          onClick={() => {
-                            setDialogOpen(false);
-                            navigate('/categorias');
-                          }}
+                          onClick={() => setNewCategoryModalOpen(true)}
                           className="text-[11px] text-primary hover:underline"
                         >
-                          + Gerenciar categorias
+                          + Nova categoria
                         </button>
                       </div>
                       <select
@@ -2099,6 +2098,32 @@ const Produtos = () => {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <CategoryFormModal
+        open={newCategoryModalOpen}
+        onOpenChange={setNewCategoryModalOpen}
+        onSaved={(created) => {
+          setForm(f => ({
+            ...f,
+            categoryId: created.id,
+            pizzaSizes: isPizzaOrCalzoneCategory(created)
+              ? buildProductPizzaSizesForForm(
+                  created,
+                  [],
+                  f.price ? parseBRLInput(f.price) : 0,
+                  toLimit(f.flavorMax),
+                  effectiveTenantSlug,
+                ).map(s => ({
+                  id: s.id,
+                  name: s.name,
+                  maxFlavors: s.maxFlavors,
+                  price: s.price > 0 ? formatBRLInput(s.price) : '',
+                  active: s.active,
+                }))
+              : [],
+          }));
+        }}
+      />
     </div>
   );
 };

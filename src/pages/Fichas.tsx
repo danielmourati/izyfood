@@ -1002,8 +1002,8 @@ export default function Fichas() {
                 <div className="space-y-3">
                   {openBatches.map(batch => (
                     <Card key={batch.batchId}>
-                      <CardHeader className="py-3 px-4 flex flex-row flex-wrap items-center justify-between gap-2 border-b bg-muted/30">
-                        <div className="text-xs space-y-0.5">
+                      <CardHeader className="py-3 px-3 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b bg-muted/30 space-y-0">
+                        <div className="text-xs space-y-0.5 min-w-0">
                           <div className="font-semibold text-sm">
                             Lote · {batch.vouchers.length} ficha{batch.vouchers.length > 1 ? 's' : ''} · R$ {fmt(batch.totalValue)}
                           </div>
@@ -1016,21 +1016,21 @@ export default function Fichas() {
                             type="button"
                             size="sm"
                             variant="outline"
-                            className="h-8 gap-1.5 text-xs"
+                            className="h-8 gap-1.5 text-xs flex-1 sm:flex-none justify-center"
                             onClick={() => void requestReprint(batch.emittedVouchers)}
                           >
-                            <Printer className="h-3.5 w-3.5" />
-                            Reimprimir lote ({batch.emittedVouchers.length})
+                            <Printer className="h-3.5 w-3.5 shrink-0" />
+                            <span>Reimprimir lote ({batch.emittedVouchers.length})</span>
                           </Button>
                           <Button
                             type="button"
                             size="sm"
                             variant="secondary"
-                            className="h-8 gap-1.5 text-xs"
+                            className="h-8 gap-1.5 text-xs flex-1 sm:flex-none justify-center"
                             onClick={() => setRedeemBatchTarget({ batchId: batch.batchId, vouchers: batch.emittedVouchers })}
                           >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            Dar baixa em lote ({batch.emittedVouchers.length})
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                            <span>Dar baixa em lote ({batch.emittedVouchers.length})</span>
                           </Button>
                         </div>
                       </CardHeader>
@@ -1038,52 +1038,57 @@ export default function Fichas() {
                         {batch.vouchers.map(v => {
                           const badge = STATUS_BADGE[v.status] || STATUS_BADGE.emitida;
                           return (
-                            <div key={v.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-mono font-bold text-primary">{v.code}</span>
-                                  <span className="font-semibold text-sm text-foreground">{v.productName}</span>
-                                  <Badge variant="outline" className="text-[10px]">
+                            <div key={v.id} className="px-3 sm:px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs">
+                              <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0 flex-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                    <span className="font-mono font-bold text-primary whitespace-nowrap shrink-0">{v.code}</span>
+                                    <span className="font-semibold text-sm text-foreground break-words">{v.productName}</span>
+                                  </div>
+                                  <span className="font-bold text-sm tabular-nums shrink-0 sm:hidden">R$ {fmt(v.unitPrice)}</span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge variant="outline" className="text-[10px] whitespace-nowrap">
                                     Ficha {String(v.sequenceNumber).padStart(2, '0')}/{String(v.batchItemTotal).padStart(2, '0')}
                                   </Badge>
-                                  <Badge variant={badge.variant} className="text-[10px]">{badge.label}</Badge>
+                                  <Badge variant={badge.variant} className="text-[10px] whitespace-nowrap">{badge.label}</Badge>
                                   {v.reprintCount > 0 && (
-                                    <Badge variant="secondary" className="text-[10px]">
+                                    <Badge variant="secondary" className="text-[10px] whitespace-nowrap">
                                       Reimpressa {v.reprintCount}x
                                     </Badge>
                                   )}
                                 </div>
                               </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <span className="font-bold tabular-nums">R$ {fmt(v.unitPrice)}</span>
+                              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 sm:shrink-0">
+                                <span className="hidden sm:inline font-bold tabular-nums mr-1">R$ {fmt(v.unitPrice)}</span>
                                 {v.status === 'emitida' && (
                                   <>
                                     <Button
                                       type="button"
                                       size="sm"
                                       variant="outline"
-                                      className="h-7 px-2 text-xs gap-1"
+                                      className="h-8 sm:h-7 px-2.5 sm:px-2 text-xs gap-1 flex-1 sm:flex-none justify-center"
                                       onClick={() => void requestReprint([v])}
                                     >
-                                      <Printer className="h-3 w-3" /> Reimprimir
+                                      <Printer className="h-3 w-3 shrink-0" /> Reimprimir
                                     </Button>
                                     <Button
                                       type="button"
                                       size="sm"
                                       variant="outline"
-                                      className="h-7 px-2 text-xs gap-1"
+                                      className="h-8 sm:h-7 px-2.5 sm:px-2 text-xs gap-1 flex-1 sm:flex-none justify-center"
                                       onClick={() => setExchangeVoucherTarget(v)}
                                     >
-                                      <ArrowLeftRight className="h-3 w-3" /> Trocar
+                                      <ArrowLeftRight className="h-3 w-3 shrink-0" /> Trocar
                                     </Button>
                                     <Button
                                       type="button"
                                       size="sm"
                                       variant="secondary"
-                                      className="h-7 px-2 text-xs gap-1"
+                                      className="h-8 sm:h-7 px-2.5 sm:px-2 text-xs gap-1 flex-1 sm:flex-none justify-center"
                                       onClick={() => void handleRedeemVoucher(v)}
                                     >
-                                      <CheckCircle2 className="h-3 w-3" /> Dar baixa
+                                      <CheckCircle2 className="h-3 w-3 shrink-0" /> Dar baixa
                                     </Button>
                                   </>
                                 )}
@@ -1115,8 +1120,8 @@ export default function Fichas() {
                           value={monthGroup.monthKey}
                           className="rounded-lg border bg-card overflow-hidden"
                         >
-                          <AccordionTrigger className="px-4 py-3 hover:no-underline hover:bg-muted/40 text-left">
-                            <div className="flex flex-1 flex-wrap items-center justify-between gap-2 pr-3 text-xs">
+                          <AccordionTrigger className="px-3 sm:px-4 py-3 hover:no-underline hover:bg-muted/40 text-left">
+                            <div className="flex flex-1 flex-col sm:flex-row sm:items-center justify-between gap-1 pr-3 text-xs">
                               <span className="font-bold text-sm text-foreground flex items-center gap-1.5">
                                 <Calendar className="h-4 w-4 text-muted-foreground shrink-0" />
                                 {monthGroup.monthLabel}
@@ -1126,7 +1131,7 @@ export default function Fichas() {
                               </span>
                             </div>
                           </AccordionTrigger>
-                          <AccordionContent className="px-3 pt-2.5 pb-3 border-t bg-muted/15">
+                          <AccordionContent className="px-2.5 sm:px-3 pt-2.5 pb-3 border-t bg-muted/15">
                             <Accordion type="multiple" className="space-y-2">
                               {monthGroup.batches.map(batch => {
                                 const allCanceled = batch.activeVouchers.length === 0;
@@ -1136,13 +1141,13 @@ export default function Fichas() {
                                     value={batch.batchId}
                                     className="rounded-lg border bg-card overflow-hidden"
                                   >
-                                    <AccordionTrigger className="px-4 py-3 hover:no-underline hover:bg-muted/30 text-left">
+                                    <AccordionTrigger className="px-3 sm:px-4 py-3 hover:no-underline hover:bg-muted/30 text-left">
                                       <div className="text-xs space-y-0.5 pr-3">
                                         <div className="flex flex-wrap items-center gap-2">
                                           <span className="font-semibold text-sm text-foreground">
                                             Lote · {batch.vouchers.length} ficha{batch.vouchers.length > 1 ? 's' : ''} · R$ {fmt(batch.totalValue)}
                                           </span>
-                                          <Badge variant={allCanceled ? 'destructive' : 'secondary'} className="text-[10px]">
+                                          <Badge variant={allCanceled ? 'destructive' : 'secondary'} className="text-[10px] whitespace-nowrap">
                                             {allCanceled ? 'Cancelado' : 'Baixado'}
                                           </Badge>
                                         </div>
@@ -1156,23 +1161,25 @@ export default function Fichas() {
                                         {batch.vouchers.map(v => {
                                           const badge = STATUS_BADGE[v.status] || STATUS_BADGE.emitida;
                                           return (
-                                            <div key={v.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                                              <div className="min-w-0 flex-1">
-                                                <div className="flex flex-wrap items-center gap-2">
-                                                  <span className="font-mono font-bold text-primary">{v.code}</span>
-                                                  <span className="font-semibold text-sm text-foreground">{v.productName}</span>
-                                                  <Badge variant="outline" className="text-[10px]">
-                                                    Ficha {String(v.sequenceNumber).padStart(2, '0')}/{String(v.batchItemTotal).padStart(2, '0')}
-                                                  </Badge>
-                                                  <Badge variant={badge.variant} className="text-[10px]">{badge.label}</Badge>
-                                                  {v.reprintCount > 0 && (
-                                                    <Badge variant="secondary" className="text-[10px]">
-                                                      Reimpressa {v.reprintCount}x
-                                                    </Badge>
-                                                  )}
+                                            <div key={v.id} className="px-3 sm:px-4 py-2.5 flex flex-col gap-1.5 text-xs">
+                                              <div className="flex items-start justify-between gap-2">
+                                                <div className="min-w-0 flex-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                                  <span className="font-mono font-bold text-primary whitespace-nowrap shrink-0">{v.code}</span>
+                                                  <span className="font-semibold text-sm text-foreground break-words">{v.productName}</span>
                                                 </div>
+                                                <span className="font-bold text-sm tabular-nums shrink-0">R$ {fmt(v.unitPrice)}</span>
                                               </div>
-                                              <span className="font-bold tabular-nums shrink-0">R$ {fmt(v.unitPrice)}</span>
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <Badge variant="outline" className="text-[10px] whitespace-nowrap">
+                                                  Ficha {String(v.sequenceNumber).padStart(2, '0')}/{String(v.batchItemTotal).padStart(2, '0')}
+                                                </Badge>
+                                                <Badge variant={badge.variant} className="text-[10px] whitespace-nowrap">{badge.label}</Badge>
+                                                {v.reprintCount > 0 && (
+                                                  <Badge variant="secondary" className="text-[10px] whitespace-nowrap">
+                                                    Reimpressa {v.reprintCount}x
+                                                  </Badge>
+                                                )}
+                                              </div>
                                             </div>
                                           );
                                         })}
