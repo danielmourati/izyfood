@@ -490,7 +490,7 @@ export default function Fichas() {
             .from('cash_registers')
             .select('id')
             .eq('tenant_id', user.tenantId)
-            .eq('status', 'aberto')
+            .is('closed_at', null)
             .order('opened_at', { ascending: false })
             .limit(1)
             .maybeSingle();

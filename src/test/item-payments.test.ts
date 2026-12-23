@@ -77,7 +77,7 @@ describe('item-payments', () => {
 
     const afterSecond = getPaidItemsMap(items, [
       ...splits,
-      { id: 's2', method: 'pix', amount: second.payableTotal, paidItems: second.allocations },
+      { paidItems: second.allocations },
     ]);
     expect(afterSecond.soda.isFullyPaid).toBe(true);
     expect(afterSecond.soda.remainingQty).toBe(0);

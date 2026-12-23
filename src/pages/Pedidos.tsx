@@ -14,6 +14,9 @@ import { logAudit } from '@/lib/audit';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import type { Order } from '@/types';
+import { Eye } from 'lucide-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
+import { OrderItemDetails } from '@/components/OrderItemDetails';
 
 const statusColors: Record<string, string> = {
   aberto: 'bg-primary/10 text-primary border border-primary/20',
@@ -30,6 +33,7 @@ const Pedidos = () => {
   const [end, setEnd] = useState(brazilToday);
   const [page, setPage] = useState(0);
   const [pendingCancelOrder, setPendingCancelOrder] = useState<Order | null>(null);
+  const [viewOrder, setViewOrder] = useState<Order | null>(null);
   const history = useOrderHistory(start, end, filter, page);
   const orders = history.data?.orders || [];
 
@@ -117,6 +121,9 @@ const Pedidos = () => {
                   {new Date(order.createdAt).toLocaleString('pt-BR')}
                 </TableCell>
                 <TableCell>
+                  <Button variant="ghost" size="sm" aria-label={`Visualizar pedido #${order.id.slice(0, 6)}`} onClick={() => setViewOrder(order)}>
+                    <Eye className="mr-1 h-4 w-4" /> Visualizar
+                  </Button>
                   {(order.status === 'aberto' || order.status === 'segurado') && (
                     <Button variant="ghost" size="sm" className="text-destructive" onClick={() => setPendingCancelOrder(order)}>
                       Cancelar
@@ -133,6 +140,43 @@ const Pedidos = () => {
         <span className="text-sm text-muted-foreground">{page + 1} / {Math.max(1, Math.ceil((history.data?.count || 0) / ORDER_HISTORY_PAGE_SIZE))}</span>
         <Button variant="outline" disabled={history.isFetching || (page + 1) * ORDER_HISTORY_PAGE_SIZE >= (history.data?.count || 0)} onClick={() => setPage(p => p + 1)}>Próxima</Button>
       </div>
+
+      <Dialog open={!!viewOrder} onOpenChange={open => { if (!open) setViewOrder(null); }}>
+        <DialogContent className="flex max-h-[90vh] w-[calc(100%-2rem)] max-w-2xl flex-col">
+          <DialogHeader className="shrink-0 pr-6">
+            <DialogTitle>Pedido #{viewOrder?.id.slice(0, 6)}</DialogTitle>
+            <DialogDescription>Consulta do pedido, sem alterar itens ou status.</DialogDescription>
+          </DialogHeader>
+          {viewOrder && <div className="min-h-0 flex-1 overflow-y-auto space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <Badge className={statusColors[viewOrder.status] || ''}>{viewOrder.status}</Badge>
+              <span className="capitalize">{viewOrder.orderType === 'balcao' ? 'Balcão' : viewOrder.orderType}{viewOrder.tableNumber ? ` · Mesa ${viewOrder.tableNumber}` : ''}</span>
+              <span className="text-muted-foreground">{new Date(viewOrder.createdAt).toLocaleString('pt-BR')}</span>
+            </div>
+            {viewOrder.completedAt && <p className="text-sm">Finalizado em: {new Date(viewOrder.completedAt).toLocaleString('pt-BR')}</p>}
+            {viewOrder.openedByName && <p className="text-sm">Atendente: {viewOrder.openedByName}</p>}
+            {viewOrder.customerName && <p className="text-sm">Cliente: {viewOrder.customerName}</p>}
+            <section aria-label="Itens do pedido" className="divide-y rounded-lg border">
+              {viewOrder.items.length === 0 ? <p className="p-4 text-sm text-muted-foreground">Nenhum item neste pedido.</p> : viewOrder.items.map(item => (
+                <div key={item.id} className="p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="min-w-0 break-words font-medium">{item.name}</p>
+                    <span className="shrink-0 font-semibold">R$ {fmt(item.subtotal)}</span>
+                  </div>
+                  <p className="text-sm text-muted-foreground">Quantidade: {fmt(item.quantity)}{item.weight != null ? ` · Peso: ${fmt(item.weight)} kg` : ''} · Valor unitário: R$ {fmt(item.price)}</p>
+                  <OrderItemDetails item={item} />
+                </div>
+              ))}
+            </section>
+            {viewOrder.serviceFee > 0 && <p className="text-sm">Taxa de serviço: R$ {fmt(viewOrder.serviceFee)}</p>}
+            {viewOrder.discount > 0 && <p className="text-sm">Desconto: {fmt(viewOrder.discount)}{viewOrder.discountType === 'percentage' ? '%' : ' reais'}</p>}
+          </div>}
+          <DialogFooter className="shrink-0 flex-row items-center justify-between gap-3 border-t pt-3 sm:justify-between">
+            <p className="font-semibold">Total: R$ {fmt(viewOrder?.total || 0)}</p>
+            <Button variant="outline" onClick={() => setViewOrder(null)}>Fechar</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <MasterPasswordConfirmModal
         open={!!pendingCancelOrder}
