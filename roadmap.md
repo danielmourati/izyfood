@@ -73,3 +73,5 @@
 ## Filial Pastelão Sousa
 - [x] Loja `/pastelao-sousa-filial` criada com cardápio, 80 mesas, logo próprio e PRO mensal por 30 dias.
 - [x] Criar a administradora Ana Kelly (araujioana@gmail.com) na filial pela sessão de Super Admin; vínculo independente confirmado e credenciais provisórias aceitas no login, sem alterar o acesso da matriz.
+
+- [x] Pedidos: Visualizar disponível inclusive para finalizados, com itens históricos, quantidades, valores, observações e adicionais; somente leitura. 9 testes aprovados e compilação válida; computador/celular conferidos com sessão de teste e respostas simuladas, sem gravar pedidos.
