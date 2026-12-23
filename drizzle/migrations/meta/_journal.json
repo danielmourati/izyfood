@@ -232,6 +232,13 @@
       "when": 1793661802048,
       "tag": "0032_period_query_indexes_and_sales_total",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798053123395,
+      "tag": "0033_junin_filial_admin_accounts",
+      "breakpoints": true
     }
   ]
 }
