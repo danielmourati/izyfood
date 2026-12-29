@@ -75,3 +75,5 @@
 - [x] Criar a administradora Ana Kelly (araujioana@gmail.com) na filial pela sessão de Super Admin; vínculo independente confirmado e credenciais provisórias aceitas no login, sem alterar o acesso da matriz.
 
 - [x] Pedidos: Visualizar disponível inclusive para finalizados, com itens históricos, quantidades, valores, observações e adicionais; somente leitura. 9 testes aprovados e compilação válida; computador/celular conferidos com sessão de teste e respostas simuladas, sem gravar pedidos.
+
+- [x] Assinar a plataforma como "Desenvolvido por Carnaúba Code" no login, na barra lateral, no Super Admin e na tela inicial, a partir de um componente único. 7 testes aprovados; login, Super Admin e loja conferidos no navegador com usuário de teste, sem erros de página. Loja descartável e papel temporário de Super Admin removidos depois.

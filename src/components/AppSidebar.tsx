@@ -29,6 +29,7 @@ import {
 } from '@/lib/tenant-unit';
 import { isVouchersEnabledForContext } from '@/lib/voucher-feature';
 import { LinkedStoreSwitcher } from '@/components/LinkedStoreSwitcher';
+import { PlatformCredit } from '@/components/PlatformCredit';
 
 import type { AttendantPermissions } from '@/hooks/use-attendant-permissions';
 
@@ -235,6 +236,7 @@ export function AppSidebar() {
             <DropdownMenuItem onClick={logout} className="text-destructive"><LogOut className="h-4 w-4 mr-2" /> Sair</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        {!collapsed && <PlatformCredit compact className="mt-1.5" />}
       </SidebarFooter>
     </Sidebar>
   );

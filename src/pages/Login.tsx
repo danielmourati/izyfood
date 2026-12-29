@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { formatAuthError } from '@/lib/auth-errors';
 import degustLogoHorizontal from '@/assets/degust-logo-horizontal-v2.png.asset.json';
+import { PlatformCredit } from '@/components/PlatformCredit';
 
 const Login = () => {
   const [email, setEmail] = useState('');
@@ -161,9 +162,8 @@ const Login = () => {
             )}
           </form>
 
-          <footer className="mt-9 border-t border-border/70 pt-5 text-center text-xs text-muted-foreground">
-            <p className="font-semibold text-foreground/80">Powered by Degust</p>
-            <p className="mt-1">© 2026 Desenvolvido por Daniel Moura</p>
+          <footer className="mt-9 border-t border-border/70 pt-5">
+            <PlatformCredit />
           </footer>
         </section>
       </main>

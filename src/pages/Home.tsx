@@ -16,6 +16,7 @@ import {
 import { TenantUnitBadge } from '@/components/TenantUnitBadge';
 import { LinkedStoreSwitcher } from '@/components/LinkedStoreSwitcher';
 import { isVouchersEnabledForContext } from '@/lib/voucher-feature';
+import { PlatformCredit } from '@/components/PlatformCredit';
 
 type SectionColor = 'vendas' | 'cadastros' | 'gestao';
 
@@ -308,6 +309,7 @@ const Home: React.FC = () => {
           </AccordionItem>
         </Accordion>
       )}
+      <PlatformCredit compact className="mt-8 pb-2" />
     </div>
   );
 };

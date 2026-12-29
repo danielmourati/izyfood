@@ -12,6 +12,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { HeaderClock } from '@/components/HeaderClock';
 import degustLogoHorizontal from '@/assets/degust-logo-horizontal-v2.png.asset.json';
+import { PlatformCredit } from '@/components/PlatformCredit';
 
 const items = [
   { to: '/superadmin', label: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -98,6 +99,7 @@ export function SuperAdminLayout({ children }: { children: React.ReactNode }) {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
+        <PlatformCredit compact className="pb-3" />
       </aside>
 
       {/* Mobile topbar */}
